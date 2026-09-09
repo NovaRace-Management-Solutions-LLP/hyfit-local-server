@@ -139,10 +139,18 @@ export class HjudgeJudgeController {
   }
 
   /**
-   * The finished race. Scored here and written straight to RaceResult.
+   * The finished race. Scored here and written straight to RaceResult, and
+   * answered with a RECEIPT the tablet checks before it lets the race go.
    *
    * Safe to repeat: every field is set rather than appended, so a tablet that
-   * did not see the response can send the same race again.
+   * did not see the response can send the same race again — under the same
+   * `submissionId`, which is what lets the two sides agree that the retry and
+   * the original are one race and not two.
+   *
+   * A 409 here means the tablet is talking to the wrong event's server. It is
+   * deliberately NOT flattened into the 400 below: the tablet keeps the race
+   * and tells the judge to fix the network, where a 400 would read as "this
+   * race is malformed" and invite them to give up on it.
    */
   @Post('results')
   @SetMetadata(HJUDGE_ROLES_KEY, JUDGE_ROLES)
@@ -150,14 +158,26 @@ export class HjudgeJudgeController {
     @Body() body: RaceSubmission,
     @HjudgeUserParam() user: HjudgeUser,
   ) {
+    const submissionId = String(body?.submissionId ?? '').trim() || 'none';
     try {
-      return await this.submitService.submit(
+      const result = await this.submitService.submit(
         user.eventId!,
         body,
         judgeIdentity(user),
       );
+      this.logger.log(
+        `Race accepted (submission ${submissionId}, event ${user.eventId}, judge ${user.id})`,
+      );
+      return result;
     } catch (error) {
       const status = (error as { status?: number }).status ?? 500;
+      // Every refusal is logged with the submission id, not only the 500s: a
+      // race a tablet is still holding is a race somebody will ask about, and
+      // "did the server ever see submission X" has to be answerable from the
+      // log alone.
+      this.logger.warn(
+        `Race refused ${status} (submission ${submissionId}, event ${user.eventId}, judge ${user.id}): ${(error as Error).message}`,
+      );
       if (status === 500) {
         // The tablet gets a line it can act on; the log gets the reason.
         this.logger.error(
@@ -165,7 +185,7 @@ export class HjudgeJudgeController {
           (error as Error).stack,
         );
         throw new BadRequestException(
-          'The race could not be sent to RaceResult — try again',
+          'The race could not be sent to RaceResult — it is still on the tablet, try again',
         );
       }
       throw error;

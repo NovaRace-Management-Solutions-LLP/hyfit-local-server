@@ -45,6 +45,20 @@ export type StationCriteria = {
   reps: number | null;
   /** The noun: 'reps', 'squats', 'flips'. Ignored when reps is null. */
   repUnit: string;
+  /**
+   * How many reps one tap of the tablet's + button counts.
+   *
+   * Null turns the counter OFF for this station: the judge watches and taps
+   * Complete, which is what every station did before this existed. Set it where
+   * the count is high enough to lose — 30 tyre flips counted in tens is three
+   * taps and a number the judge can look away from, rather than thirty
+   * individual presses or a tally held in their head while an athlete moves.
+   *
+   * A STEP, not a target: the target is `reps`. Ten with a target of 30 means
+   * three taps to the standard; a judge who taps a fourth is recording that the
+   * athlete did more, which is theirs to record and not this field's to refuse.
+   */
+  repStep: number | null;
   /** Loads, box height, carry distance — everything but the rep count. */
   detail: string[];
 };
@@ -54,6 +68,14 @@ export type ContestRuleBand = {
   /** Inclusive. Both null = the band covers every age. */
   minAge: number | null;
   maxAge: number | null;
+  /**
+   * The leg between stations — the six runs the tablet titles "200 m Run 1".
+   * One value for the band, because the six legs of a course are the same lap.
+   * Null prints "Run 1" rather than inventing a distance.
+   */
+  runDistance: number | null;
+  /** 'm', 'km', 'yd'. Ignored when runDistance is null. */
+  runDistanceUnit: string;
   stations: StationCriteria[];
 };
 
@@ -91,6 +113,23 @@ export function stationDisplayText(station: StationCriteria): string {
     parts.push(`${station.reps} ${unit}`);
   }
   return parts.join(criteriaSeparator);
+}
+
+/**
+ * A run leg as the tablet titles it: '200 m Run 3', or 'Run 3' with no distance.
+ *
+ * The distance used to be `'200 m Run $number'` in `race_format.dart` — one
+ * string for every contest, kids included. Rendered here and in the Dart model
+ * from the same two fields, so the console's preview is what the judge sees.
+ */
+export function runDisplayName(
+  band: Pick<ContestRuleBand, 'runDistance' | 'runDistanceUnit'>,
+  runNumber: number,
+): string {
+  const distance = band.runDistance;
+  if (distance === null || distance === undefined) return `Run ${runNumber}`;
+  const unit = band.runDistanceUnit?.trim() || 'm';
+  return `${distance} ${unit} Run ${runNumber}`;
 }
 
 /** The standard name for a position, when the band does not override it. */
@@ -167,6 +206,24 @@ function normaliseStation(value: unknown, where: string): StationCriteria {
     reps = parsed;
   }
 
+  // The counter's step. Absent, null and '' all mean "no counter here", which
+  // is what every station was before it existed.
+  const stepRaw = raw.repStep ?? raw.rep_step;
+  let repStep: number | null = null;
+  if (stepRaw !== null && stepRaw !== undefined && asString(stepRaw) !== '') {
+    const parsed = Number(stepRaw);
+    if (!Number.isInteger(parsed) || parsed < 1 || parsed > 10_000) {
+      fail(where, 'repStep must be a whole number of 1 or more, or empty');
+    }
+    repStep = parsed;
+  }
+  // A counter with nothing to count is a control the judge cannot use and
+  // cannot explain. Refused here rather than hidden by the app, so the mistake
+  // surfaces where it was made.
+  if (repStep !== null && reps === null) {
+    fail(where, 'repStep needs a rep count to count towards — set reps, or clear the step');
+  }
+
   const detailRaw = raw.detail ?? [];
   if (!Array.isArray(detailRaw)) fail(where, 'detail must be a list of strings');
   const detail = detailRaw.map(asString).filter(Boolean);
@@ -177,6 +234,7 @@ function normaliseStation(value: unknown, where: string): StationCriteria {
     name: asString(raw.name),
     reps,
     repUnit: asString(raw.repUnit) || 'reps',
+    repStep,
     detail,
   };
 }
@@ -203,6 +261,18 @@ function normaliseBand(value: unknown, where: string): ContestRuleBand {
     fail(where, 'minAge is above maxAge');
   }
 
+  // Absent, null and '' all mean "these runs carry no distance". '' is what a
+  // cleared number input posts, exactly as for a station's rep count.
+  const runRaw = raw.runDistance ?? raw.run_distance;
+  let runDistance: number | null = null;
+  if (runRaw !== null && runRaw !== undefined && asString(runRaw) !== '') {
+    const parsed = Number(runRaw);
+    if (!Number.isInteger(parsed) || parsed < 0 || parsed > 100_000) {
+      fail(where, 'runDistance must be a whole number from 0 to 100000, or empty');
+    }
+    runDistance = parsed;
+  }
+
   const stationsRaw = raw.stations ?? [];
   if (!Array.isArray(stationsRaw)) fail(where, 'stations must be a list');
   const stations = stationsRaw.map((station, index) =>
@@ -223,6 +293,9 @@ function normaliseBand(value: unknown, where: string): ContestRuleBand {
     label: asString(raw.label),
     minAge,
     maxAge,
+    runDistance,
+    runDistanceUnit:
+      asString(raw.runDistanceUnit ?? raw.run_distance_unit) || 'm',
     stations: stations.sort((a, b) => a.station - b.station),
   };
 }
@@ -364,12 +437,34 @@ export function parseContestRulesDocument(value: unknown): ContestRulesDocument 
  * copying a list to change one number gets you. They are one definition each
  * here; where the loads genuinely differ, they are still separate.
  */
+/* Seeded with a counter wherever the count is 30 or more.
+ *
+ * A judge does not need a tally for ten burpees; they do for thirty tyre flips
+ * with an athlete moving in front of them, which is the case this was asked
+ * for. Ten is the step because it divides every count in this catalogue — three
+ * taps to a 30, two to a 20 — and because a judge who loses their place loses
+ * at most one tap's worth.
+ *
+ * This is the ONE default that adds something to the judge's screen rather than
+ * reproducing what the APK showed. It is a control, not a requirement: nothing
+ * is blocked if it is never touched, and clearing the step in the console turns
+ * the station back into the watch-and-tap it was. */
+const counterThreshold = 30;
+const defaultRepStep = 10;
+
 const s = (
   station: number,
   reps: number | null,
   repUnit: string,
   ...detail: string[]
-): StationCriteria => ({ station, name: '', reps, repUnit, detail });
+): StationCriteria => ({
+  station,
+  name: '',
+  reps,
+  repUnit,
+  repStep: reps !== null && reps >= counterThreshold ? defaultRepStep : null,
+  detail,
+});
 
 const nextGenLight: StationCriteria[] = [
   s(1, 20, 'reps', '2 + 2 kg', '12-inch box'),
@@ -427,8 +522,25 @@ const malePro: StationCriteria[] = [
   s(6, 30, 'flips', '65 kg'),
 ];
 
+/* Every seeded band runs 200 m.
+ *
+ * That is what `race_format.dart` printed for EVERY contest — kids included —
+ * so it is what the defaults have to say. Whether an 8-year-old really runs the
+ * same lap as a Pro is a question the hardcoded string made unanswerable, and
+ * seeding a guess would be inventing an answer rather than exposing the
+ * question. Correct the NextGen, Grand Masters and Bloodline bands in the
+ * console if 200 m is wrong for them. */
+const defaultRunDistance = 200;
+
 const openAges = (label = '16–84 years'): ContestRuleBand[] => [
-  { label, minAge: null, maxAge: null, stations: [] },
+  {
+    label,
+    minAge: null,
+    maxAge: null,
+    runDistance: defaultRunDistance,
+    runDistanceUnit: 'm',
+    stations: [],
+  },
 ];
 
 const withStations = (
@@ -438,16 +550,30 @@ const withStations = (
 
 /** The hardcoded catalogue, as the document an import would accept. */
 export function defaultContestRules(): ContestRule[] {
+  const banded = (
+    label: string,
+    minAge: number,
+    maxAge: number,
+    stations: StationCriteria[],
+  ): ContestRuleBand => ({
+    label,
+    minAge,
+    maxAge,
+    runDistance: defaultRunDistance,
+    runDistanceUnit: 'm',
+    stations,
+  });
+
   const nextGenBands: ContestRuleBand[] = [
-    { label: '8–9 years', minAge: 8, maxAge: 9, stations: nextGenLight },
-    { label: '10–11 years', minAge: 10, maxAge: 11, stations: nextGenLight },
-    { label: '12–13 years', minAge: 12, maxAge: 13, stations: nextGenHeavy },
-    { label: '14–15 years', minAge: 14, maxAge: 15, stations: nextGenHeavy },
+    banded('8–9 years', 8, 9, nextGenLight),
+    banded('10–11 years', 10, 11, nextGenLight),
+    banded('12–13 years', 12, 13, nextGenHeavy),
+    banded('14–15 years', 14, 15, nextGenHeavy),
   ];
   const grandMasterBands: ContestRuleBand[] = [
-    { label: '55–64 years', minAge: 55, maxAge: 64, stations: grandMasters },
-    { label: '65–74 years', minAge: 65, maxAge: 74, stations: grandMasters },
-    { label: '75–84 years', minAge: 75, maxAge: 84, stations: grandMasters },
+    banded('55–64 years', 55, 64, grandMasters),
+    banded('65–74 years', 65, 74, grandMasters),
+    banded('75–84 years', 75, 84, grandMasters),
   ];
 
   return [

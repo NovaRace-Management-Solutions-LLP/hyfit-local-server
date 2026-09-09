@@ -66,10 +66,12 @@ export class HjudgeContestRulesService {
          LEFT JOIN LATERAL (
            SELECT jsonb_agg(
                     jsonb_build_object(
-                      'label',    band.label,
-                      'minAge',   band.min_age,
-                      'maxAge',   band.max_age,
-                      'stations', band.stations)
+                      'label',           band.label,
+                      'minAge',          band.min_age,
+                      'maxAge',          band.max_age,
+                      'runDistance',     band.run_distance,
+                      'runDistanceUnit', band.run_distance_unit,
+                      'stations',        band.stations)
                     ORDER BY band.sort_order, band.min_age NULLS LAST
                   ) AS bands
              FROM hyfit_v2.contest_rule_bands band
@@ -96,6 +98,11 @@ export class HjudgeContestRulesService {
         label: String(band.label ?? ''),
         minAge: band.minAge === null || band.minAge === undefined ? null : Number(band.minAge),
         maxAge: band.maxAge === null || band.maxAge === undefined ? null : Number(band.maxAge),
+        runDistance:
+          band.runDistance === null || band.runDistance === undefined
+            ? null
+            : Number(band.runDistance),
+        runDistanceUnit: String(band.runDistanceUnit ?? 'm') || 'm',
         stations: (band.stations ?? []) as StationCriteria[],
       })),
     }));
@@ -104,9 +111,21 @@ export class HjudgeContestRulesService {
   /** The console read: the rules plus what the screen needs around them. */
   async listForConsole(eventId: string) {
     const contests = await this.list(eventId);
+    const event = await this.db.q1<{ event_date: Date | null }>(
+      `SELECT event_date FROM hyfit_v2.events WHERE id = $1`,
+      [eventId],
+    );
     return {
       contests,
       stationNames: [...contestStationNames],
+      /* The event's own date, because an AGE-BANDED contest cannot resolve
+         without one and the failure is invisible from this screen otherwise.
+         An athlete's age is taken on the contest date, or the event date when
+         the contest names none — so an event with no date makes the age
+         unknowable for everybody, and every banded contest silently shows a
+         judge nothing while the unbanded ones carry on working. The console is
+         where that is fixable, so it is where it has to be visible. */
+      eventDate: event?.event_date ? isoDate(event.event_date) : '',
       /* Offered as a seed, not applied. An event with no rules yet needs a way
          to start from what the tablets used to ship with; an event that has
          been edited must never have that quietly reapplied over the top. */
@@ -354,14 +373,17 @@ export class HjudgeContestRulesService {
     for (const [index, band] of bands.entries()) {
       await client.query(
         `INSERT INTO hyfit_v2.contest_rule_bands
-           (rule_id, event_id, label, min_age, max_age, stations, sort_order)
-         VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7)`,
+           (rule_id, event_id, label, min_age, max_age,
+            run_distance, run_distance_unit, stations, sort_order)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9)`,
         [
           ruleId,
           eventId,
           band.label,
           band.minAge,
           band.maxAge,
+          band.runDistance,
+          band.runDistanceUnit,
           JSON.stringify(band.stations),
           index,
         ],

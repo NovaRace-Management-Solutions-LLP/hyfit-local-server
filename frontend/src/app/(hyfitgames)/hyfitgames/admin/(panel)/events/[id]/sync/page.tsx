@@ -33,6 +33,7 @@ import { judgeApi } from "../../../../../lib/api";
 import { Spinner, ErrorNote, Chip, Empty } from "../../../../../lib/ui";
 import { FieldSignIn, useFieldSession } from "../../../../../lib/field-session";
 import EventPicker from "../event-picker";
+import DeviceConfigQr from "./device-config-qr";
 
 type Role = "prod" | "local";
 type DeliveryMode = "online" | "offline";
@@ -92,7 +93,13 @@ type Run = {
 type State = {
     role: Role;
     roleWasUnrecognised: boolean;
-    event: { id: string; name: string; delivery_mode: DeliveryMode; results_mode: string };
+    event: {
+        id: string;
+        name: string;
+        venue: string | null;
+        delivery_mode: DeliveryMode;
+        results_mode: string;
+    };
     counts: { athletes: number; results: number };
     pushIntervals: number[];
     pullIntervals: number[];
@@ -256,6 +263,13 @@ export default function SyncPage() {
                     </p>
                 )}
             </div>
+
+            {/* Provisioning the tablets, OUTSIDE the offline gate below.
+                Everything else on this screen is about an offline event moving
+                data between two servers; a device setup code is needed for
+                every event on either deployment, because a judge tablet has to
+                be told where to talk whether or not that server also syncs. */}
+            <DeviceConfigQr event={state.event} />
 
             <ErrorNote msg={err} />
             {msg && (

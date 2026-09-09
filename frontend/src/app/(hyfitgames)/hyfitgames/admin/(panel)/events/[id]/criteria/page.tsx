@@ -39,6 +39,8 @@ type Station = {
     name: string;
     reps: number | null;
     repUnit: string;
+    /** How many reps one tap of the tablet's + button counts. Null = no counter. */
+    repStep: number | null;
     detail: string[];
 };
 
@@ -46,6 +48,9 @@ type Band = {
     label: string;
     minAge: number | null;
     maxAge: number | null;
+    /** The leg between stations. Null prints "Run 1" with no distance. */
+    runDistance: number | null;
+    runDistanceUnit: string;
     stations: Station[];
 };
 
@@ -70,6 +75,24 @@ const displayText = (station: Station) => {
     return parts.join(SEPARATOR);
 };
 
+/* The run leg as the tablet titles it — the same rule as `runDisplayName` on
+   the backend and `runLabel` in the Dart model. This was `'200 m Run $number'`
+   compiled into the APK for every contest. */
+const runLabel = (band: Band, runNumber: number) =>
+    band.runDistance === null
+        ? `Run ${runNumber}`
+        : `${band.runDistance} ${band.runDistanceUnit.trim() || "m"} Run ${runNumber}`;
+
+/* What the counter does at this station, in the judge's terms. The step is a
+   control on the tablet, not part of the printed criteria, so it gets its own
+   line rather than joining the display string. */
+const counterHint = (station: Station) => {
+    if (station.repStep === null) return "";
+    if (station.reps === null) return "needs a rep count";
+    const taps = Math.ceil(station.reps / station.repStep);
+    return `+${station.repStep} per tap · ${taps} tap${taps === 1 ? "" : "s"} to ${station.reps}`;
+};
+
 const bandRange = (band: Band) => {
     if (band.minAge === null && band.maxAge === null) return "All ages";
     if (band.minAge !== null && band.maxAge !== null) return `${band.minAge}–${band.maxAge}`;
@@ -81,6 +104,7 @@ const emptyStation = (station: number): Station => ({
     name: "",
     reps: null,
     repUnit: "reps",
+    repStep: null,
     detail: [],
 });
 
@@ -94,7 +118,18 @@ const blankContest = (contestId: string): Contest => ({
     contestDate: "",
     showsAthleteAge: true,
     outOfBandLabel: "",
-    bands: [{ label: "", minAge: null, maxAge: null, stations: sixStations() }],
+    bands: [
+        {
+            label: "",
+            minAge: null,
+            maxAge: null,
+            // Not pre-filled with 200: a new contest's lap is a fact the
+            // organiser has and this screen does not.
+            runDistance: null,
+            runDistanceUnit: "m",
+            stations: sixStations(),
+        },
+    ],
 });
 
 export default function CriteriaPage() {
@@ -105,6 +140,7 @@ export default function CriteriaPage() {
 
     const [contests, setContests] = useState<Contest[]>([]);
     const [stationNames, setStationNames] = useState<string[]>([]);
+    const [eventDate, setEventDate] = useState("");
     const [loading, setLoading] = useState(true);
     const [busy, setBusy] = useState(false);
     const [msg, setMsg] = useState("");
@@ -119,11 +155,14 @@ export default function CriteriaPage() {
     const load = useCallback(async () => {
         setErr("");
         try {
-            const data = await judgeApi<{ contests: Contest[]; stationNames: string[] }>(
-                scoped("/admin/contest-rules"),
-            );
+            const data = await judgeApi<{
+                contests: Contest[];
+                stationNames: string[];
+                eventDate: string;
+            }>(scoped("/admin/contest-rules"));
             setContests(data.contests ?? []);
             setStationNames(data.stationNames ?? []);
+            setEventDate(data.eventDate ?? "");
         } catch (e: any) {
             setErr(e.message);
         } finally {
@@ -145,6 +184,19 @@ export default function CriteriaPage() {
 
     const stationLabel = (n: number) => stationNames[n - 1] ?? `Station ${n}`;
 
+    /* A contest is age-banded when any band names a bound. Those are the ones
+       an undated event breaks; a single unbounded band needs no age at all. */
+    const bandedContests = useMemo(
+        () =>
+            contests.filter(
+                (c) =>
+                    !c.contestDate &&
+                    c.bands.some((b) => b.minAge !== null || b.maxAge !== null),
+            ).length,
+        [contests],
+    );
+    const needsEventDate = !eventDate && bandedContests > 0;
+
     const totals = useMemo(
         () => ({
             bands: contests.reduce((sum, c) => sum + c.bands.length, 0),
@@ -154,6 +206,12 @@ export default function CriteriaPage() {
             incomplete: contests.filter((c) =>
                 c.bands.some((b) => b.stations.length === 0),
             ).length,
+            /* A band with no run distance is a milder gap than one with no
+               stations — the judge still gets a usable stage card, it just
+               says "Run 3" — but it is the field most likely to be forgotten
+               on a contest added by hand, so it is counted here. */
+            noRun: contests.filter((c) => c.bands.some((b) => b.runDistance === null))
+                .length,
         }),
         [contests],
     );
@@ -300,6 +358,22 @@ export default function CriteriaPage() {
             {msg && <div className="mt-3 rounded-lg bg-good-soft px-3 py-2 text-sm text-good">{msg}</div>}
             <ErrorNote msg={err} />
 
+            {/* THE SILENT FAILURE THIS BANNER EXISTS FOR.
+                An athlete's age is taken on the contest date, or the event date
+                when the contest names none. With neither, no age can be worked
+                out for ANYBODY — so every age-banded contest shows the judge an
+                empty criteria panel while the unbanded ones keep working, which
+                reads in the field as "criteria are broken for some athletes"
+                and is fixed nowhere near this screen. */}
+            {needsEventDate && (
+                <div className="mt-3 rounded-lg border border-warn/40 bg-warn-soft px-3 py-2 text-sm text-warn">
+                    <b>This event has no date set.</b> {bandedContests} contest
+                    {bandedContests === 1 ? "" : "s"} here resolve criteria by the athlete&apos;s age, and an age
+                    needs a date to be measured on — so judges will see no criteria at all for those athletes. Set
+                    the event date on the Events screen, or give each contest its own date below.
+                </div>
+            )}
+
             <div className="mt-6 flex flex-wrap items-center gap-3">
                 <button
                     onClick={() => setEditing(blankContest(nextContestId(contests)))}
@@ -418,6 +492,11 @@ export default function CriteriaPage() {
                             {totals.incomplete} with a band carrying no stations — judges see an empty panel
                         </span>
                     )}
+                    {totals.noRun > 0 && (
+                        <span className="text-warn">
+                            {totals.noRun} with a band that has no run distance
+                        </span>
+                    )}
                 </div>
             )}
 
@@ -494,6 +573,13 @@ export default function CriteriaPage() {
                                             <span className="text-xs font-semibold text-chalk">
                                                 {band.label || "Unnamed band"}
                                             </span>
+                                            {band.runDistance === null ? (
+                                                <Chip tone="warn">No run distance</Chip>
+                                            ) : (
+                                                <Chip>
+                                                    {band.runDistance} {band.runDistanceUnit.trim() || "m"} runs
+                                                </Chip>
+                                            )}
                                         </div>
                                         {band.stations.length === 0 ? (
                                             <p className="mt-2 text-xs text-warn">
@@ -512,6 +598,11 @@ export default function CriteriaPage() {
                                                         <span className="font-mono text-chalk">
                                                             {displayText(station) || "—"}
                                                         </span>
+                                                        {station.repStep !== null && (
+                                                            <span className="text-fog">
+                                                                counter +{station.repStep}
+                                                            </span>
+                                                        )}
                                                     </li>
                                                 ))}
                                             </ol>
@@ -676,7 +767,18 @@ function ContestEditor({
                         set({
                             bands: [
                                 ...contest.bands,
-                                { label: "", minAge: null, maxAge: null, stations: sixStations() },
+                                {
+                                    label: "",
+                                    minAge: null,
+                                    maxAge: null,
+                                    // Copied from the band above: a second age
+                                    // band is a different set of loads on the
+                                    // same course, so the lap is the one thing
+                                    // that almost never differs.
+                                    runDistance: contest.bands.at(-1)?.runDistance ?? null,
+                                    runDistanceUnit: contest.bands.at(-1)?.runDistanceUnit ?? "m",
+                                    stations: sixStations(),
+                                },
                             ],
                         })
                     }
@@ -724,6 +826,36 @@ function ContestEditor({
                                     placeholder="any"
                                 />
                             </div>
+                            {/* The lap between stations. One value for the band:
+                                the six legs of a HYFIT course are the same run,
+                                and this used to be "200 m" hardcoded in the APK
+                                for every contest — kids included. */}
+                            <div className="w-28">
+                                <label className={label}>Run distance</label>
+                                <input
+                                    value={band.runDistance ?? ""}
+                                    onChange={(e) => {
+                                        const raw = e.target.value.trim();
+                                        setBand(bandIndex, {
+                                            runDistance: raw === "" ? null : Number(raw),
+                                        });
+                                    }}
+                                    className={`${field} mt-1`}
+                                    inputMode="numeric"
+                                    placeholder="200"
+                                />
+                            </div>
+                            <div className="w-20">
+                                <label className={label}>Unit</label>
+                                <input
+                                    value={band.runDistanceUnit}
+                                    onChange={(e) =>
+                                        setBand(bandIndex, { runDistanceUnit: e.target.value })
+                                    }
+                                    className={`${field} mt-1`}
+                                    placeholder="m"
+                                />
+                            </div>
                             {contest.bands.length > 1 && (
                                 <button
                                     onClick={() =>
@@ -736,6 +868,18 @@ function ContestEditor({
                             )}
                         </div>
 
+                        {/* The promise, for the run leg: this is the title the
+                            tablet puts on the stage card and its Complete
+                            button, for all six legs. */}
+                        <p className="mt-2 font-mono text-[11px] text-good">
+                            {runLabel(band, 1)} … {runLabel(band, 6)}
+                            {band.runDistance === null && (
+                                <span className="ml-2 font-sans text-warn">
+                                    no distance set — the tablet shows &ldquo;Run 1&rdquo;
+                                </span>
+                            )}
+                        </p>
+
                         <div className="mt-4 overflow-x-auto">
                             <table className="w-full min-w-[720px] text-sm">
                                 <thead className="text-[10px] uppercase tracking-widest text-fog">
@@ -743,6 +887,7 @@ function ContestEditor({
                                         <th className="px-2 py-1 text-left">Station</th>
                                         <th className="px-2 py-1 text-left">Reps</th>
                                         <th className="px-2 py-1 text-left">Unit</th>
+                                        <th className="px-2 py-1 text-left">Count by</th>
                                         <th className="px-2 py-1 text-left">
                                             Detail — loads, box, distance (comma separated)
                                         </th>
@@ -793,6 +938,34 @@ function ContestEditor({
                                                     className={`${field} !w-24 !py-1`}
                                                     placeholder="reps"
                                                 />
+                                            </td>
+                                            {/* The tablet's counter. Empty = no
+                                                counter: the judge watches and
+                                                taps Complete, which is what
+                                                every station did before this
+                                                existed. */}
+                                            <td className="px-2 py-2">
+                                                <input
+                                                    value={station.repStep ?? ""}
+                                                    onChange={(e) => {
+                                                        const raw = e.target.value.trim();
+                                                        setStation(bandIndex, station.station, {
+                                                            repStep: raw === "" ? null : Number(raw),
+                                                        });
+                                                    }}
+                                                    className={`${field} !w-20 !py-1`}
+                                                    inputMode="numeric"
+                                                    placeholder="off"
+                                                />
+                                                {counterHint(station) && (
+                                                    <p
+                                                        className={`mt-1 text-[11px] ${
+                                                            station.reps === null ? "text-warn" : "text-fog"
+                                                        }`}
+                                                    >
+                                                        {counterHint(station)}
+                                                    </p>
+                                                )}
                                             </td>
                                             <td className="px-2 py-2">
                                                 <input

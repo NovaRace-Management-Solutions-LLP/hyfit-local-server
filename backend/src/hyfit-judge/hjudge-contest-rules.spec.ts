@@ -6,6 +6,7 @@ import {
   defaultContestRules,
   normaliseContestRule,
   parseContestRulesDocument,
+  runDisplayName,
   stationDisplayText,
   stationName,
 } from './hjudge-contest-rules.util';
@@ -162,6 +163,50 @@ describe('contest rules — the defaults still print what the APK printed', () =
     expect(stationName({ ...stations[0], name: 'Box Steps' })).toBe('Box Steps');
   });
 
+  /* The run leg the tablet used to hardcode as `'200 m Run $number'` for every
+     contest, kids included. The defaults keep 200 m everywhere on purpose —
+     seeding a different distance for NextGen would be inventing an answer to a
+     question the hardcoded string made unanswerable. */
+  it('seeds every band with the 200 m run the APK printed', () => {
+    for (const rule of rules()) {
+      for (const band of rule.bands) {
+        expect(band.runDistance).toBe(200);
+        expect(band.runDistanceUnit).toBe('m');
+      }
+    }
+  });
+
+  it('titles a run the way the stage card did', () => {
+    const band = contest('1').bands[0];
+    expect(runDisplayName(band, 1)).toBe('200 m Run 1');
+    expect(runDisplayName(band, 6)).toBe('200 m Run 6');
+    // No distance is not an error — it is a course nobody has measured yet, and
+    // 'Run 3' is honest where '200 m Run 3' would be a guess.
+    expect(runDisplayName({ runDistance: null, runDistanceUnit: 'm' }, 3)).toBe(
+      'Run 3',
+    );
+    expect(
+      runDisplayName({ runDistance: 400, runDistanceUnit: 'yd' }, 2),
+    ).toBe('400 yd Run 2');
+    // A blank unit falls back rather than printing '100  Run 1'.
+    expect(runDisplayName({ runDistance: 100, runDistanceUnit: ' ' }, 1)).toBe(
+      '100 m Run 1',
+    );
+  });
+
+  /* The tablet's rep counter. Seeded only where the count is high enough to
+     lose track of — a judge does not need a tally for ten burpees. */
+  it('seeds a counter step on the 30-count stations and nowhere else', () => {
+    const open = contest('5').bands[0].stations;
+    expect(open.map((station) => station.reps)).toEqual([30, null, null, 30, 30, 30]);
+    expect(open.map((station) => station.repStep)).toEqual([10, null, null, 10, 10, 10]);
+
+    // NextGen counts 20 and 10, both below the threshold: no counter, and the
+    // station behaves exactly as it did before the control existed.
+    const nextGen = contest('1').bands[0].stations;
+    expect(nextGen.every((station) => station.repStep === null)).toBe(true);
+  });
+
   it('carries the rep count as a number, which is what it was moved for', () => {
     const reps = contest('5').bands[0].stations.map((s) => s.reps);
     expect(reps).toEqual([30, null, null, 30, 30, 30]);
@@ -229,6 +274,56 @@ describe('contest rules — validation', () => {
     // error — the Bear Crawl has never had a rep count.
     expect(normaliseContestRule(withReps('')).bands[0].stations[0].reps).toBeNull();
     expect(normaliseContestRule(withReps(null)).bands[0].stations[0].reps).toBeNull();
+  });
+
+  it('refuses a run distance that is not a whole number, and allows an empty one', () => {
+    const withRun = (runDistance: unknown) => ({
+      ...valid,
+      bands: [{ label: '', runDistance, stations: [] }],
+    });
+    expect(() => normaliseContestRule(withRun(200.5))).toThrow(/whole number/);
+    expect(() => normaliseContestRule(withRun(-5))).toThrow(/whole number/);
+    expect(normaliseContestRule(withRun('')).bands[0].runDistance).toBeNull();
+    expect(normaliseContestRule(withRun(null)).bands[0].runDistance).toBeNull();
+    expect(normaliseContestRule(withRun(100)).bands[0].runDistance).toBe(100);
+  });
+
+  it('defaults the run unit to metres', () => {
+    const band = normaliseContestRule({
+      ...valid,
+      bands: [{ label: '', runDistance: 200, stations: [] }],
+    }).bands[0];
+    expect(band.runDistanceUnit).toBe('m');
+  });
+
+  it('refuses a counter step that is not a positive whole number', () => {
+    const withStep = (repStep: unknown) => ({
+      ...valid,
+      bands: [
+        { label: '', stations: [{ station: 1, reps: 30, repStep, detail: [] }] },
+      ],
+    });
+    expect(() => normaliseContestRule(withStep(0))).toThrow(/1 or more/);
+    expect(() => normaliseContestRule(withStep(-10))).toThrow(/1 or more/);
+    expect(() => normaliseContestRule(withStep(2.5))).toThrow(/1 or more/);
+    expect(normaliseContestRule(withStep('')).bands[0].stations[0].repStep).toBeNull();
+    expect(normaliseContestRule(withStep(5)).bands[0].stations[0].repStep).toBe(5);
+  });
+
+  /* A counter with no target counts towards nothing — the judge gets a control
+     they cannot use and cannot explain. Caught where the mistake was made. */
+  it('refuses a counter step on a station with no rep count', () => {
+    expect(() =>
+      normaliseContestRule({
+        ...valid,
+        bands: [
+          {
+            label: '',
+            stations: [{ station: 3, reps: null, repStep: 10, detail: ['20 m'] }],
+          },
+        ],
+      }),
+    ).toThrow(/needs a rep count to count towards/);
   });
 
   /* The invariant the database cannot state without btree_gist: two bands that

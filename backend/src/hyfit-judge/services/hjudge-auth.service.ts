@@ -105,6 +105,11 @@ export class HjudgeAuthService {
         eventId: user.eventId,
         platformEventId: user.platformEventId,
       },
+      // Which server this session belongs to. The tablet stores it with the
+      // token and checks every race receipt against it, so a device that has
+      // wandered onto another network finds out before it hands a race to
+      // whatever answered — see `hjudgeConfig.serverId`.
+      serverId: hjudgeConfig.serverId,
       ...(issueBearerToken
         ? { token, expiresAt: created.rows[0]?.expiresAt ?? null }
         : {}),
@@ -273,6 +278,10 @@ export class HjudgeAuthService {
         // dropdown that fails on use.
         boundEventId: user.boundEventId,
       },
+      // See the note on the login response: the same identity, so a tablet
+      // that restored a session across a restart re-learns which server it is
+      // bound to without signing in again.
+      serverId: hjudgeConfig.serverId,
     };
   }
 }

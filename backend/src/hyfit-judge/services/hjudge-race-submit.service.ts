@@ -1,4 +1,10 @@
-import { BadRequestException, Injectable, Logger } from '@nestjs/common';
+import {
+  BadRequestException,
+  ConflictException,
+  Injectable,
+  Logger,
+} from '@nestjs/common';
+import { hjudgeConfig } from '../hjudge.config';
 import { HjudgeRaceResultService } from './hjudge-raceresult.service';
 import {
   cognitiveAdjustment,
@@ -44,9 +50,43 @@ export interface StationOutcomeInput {
   outcome: 'none' | 'penalty' | 'ics';
   penaltySeconds?: number;
   note?: string;
+  /**
+   * What the tablet's rep counter reached, and the standard it was counting
+   * towards. Both absent for a station with no counter configured, which is
+   * every station that existed before one did.
+   */
+  repsCompleted?: number;
+  repsRequired?: number;
 }
 
 export interface RaceSubmission {
+  /**
+   * The tablet's own id for this handing-in, echoed back in the receipt.
+   *
+   * THE HANDSHAKE. A race is deleted from the tablet's ledger only against a
+   * receipt whose `submissionId` is the one it sent, so a 200 that arrived from
+   * somewhere else — a captive portal, a stale proxy, a different venue's
+   * server on the same LAN address — cannot be mistaken for delivery of THIS
+   * race. Stable across retries: the same race resent carries the same id, and
+   * because every field is SET rather than appended, receiving it twice is
+   * exactly as correct as receiving it once.
+   *
+   * Optional, so a tablet on the older build keeps working — it just gets a
+   * receipt with an empty id and falls back to trusting the 200, which is what
+   * it does today.
+   */
+  submissionId?: string;
+  /**
+   * The event the TABLET believes this server is running, from its own session.
+   *
+   * Checked against the session's event and refused on a mismatch. This is the
+   * wrong-network guard: a judge whose tablet joined the wrong wifi and signed
+   * in against a different venue's server would otherwise have this race
+   * scored and written into that venue's RaceResult, with nothing anywhere
+   * saying it went to the wrong place. Refusing is recoverable — the race stays
+   * on the tablet; writing it into the wrong event is not.
+   */
+  expectedEventId?: string;
   /** Every athlete the result belongs to — one for a solo, two for a pair. */
   bibs: string[];
   raceMode: 'single' | 'doubles';
@@ -112,6 +152,31 @@ const RACE_OOC_STATUS = '1';
  */
 const RACE_HANDED_IN = '1';
 
+/**
+ * The proof a race actually landed — the other half of the handshake.
+ *
+ * The tablet holds a finished race in its own ledger until it gets one of
+ * these back and every identity on it checks out. Until then the race is not
+ * delivered, however encouraging the HTTP status looked: a 200 says only that
+ * *something* answered the address the tablet dialled, and on the wrong wifi
+ * that something is not this server.
+ */
+export interface RaceReceipt {
+  /** Echoed straight back from the submission — see `RaceSubmission`. */
+  submissionId: string;
+  /** The event this race was actually written into. */
+  eventId: string;
+  /** Which server install did the writing — see `hjudgeConfig.serverId`. */
+  serverId: string;
+  /** The athletes it was written for, as the server parsed them. */
+  bibs: string[];
+  /** How many fields each athlete had set, and how many writes that came to. */
+  fieldsWritten: number;
+  totalWrites: number;
+  /** When this server accepted it. */
+  acceptedAt: string;
+}
+
 /** One RaceResult field, already resolved to that event's spelling. */
 interface FieldWrite {
   key: UpdateFieldKey;
@@ -130,6 +195,17 @@ export class HjudgeRaceSubmitService {
   }
 
   private validate(data: RaceSubmission) {
+    // Bounded and printable, because it is echoed back and logged. Anything
+    // else is refused rather than trimmed: an id the tablet did not send back
+    // is an id it cannot match its own race against, which would leave a race
+    // that WAS written sitting undelivered on the device for ever.
+    const submissionId = String(data.submissionId ?? '').trim();
+    if (submissionId && !/^[A-Za-z0-9._:-]{1,64}$/.test(submissionId)) {
+      throw new BadRequestException(
+        'The submission id must be 1-64 characters of A-Z, a-z, 0-9, dot, dash, colon or underscore',
+      );
+    }
+
     const bibs = (data.bibs ?? [])
       .map((bib) => String(bib ?? '').trim())
       .filter(Boolean);
@@ -189,7 +265,7 @@ export class HjudgeRaceSubmitService {
         throw new BadRequestException('The cognitive response is invalid');
     }
 
-    return bibs;
+    return { bibs, submissionId };
   }
 
   /** Everything this race writes, as our field keys. */
@@ -241,7 +317,7 @@ export class HjudgeRaceSubmitService {
       // standing. Blank here, not zero: an empty note is empty, not nothing.
       writes.push({
         key: stationUpdateFieldKey(station, 'note'),
-        value: String(outcome.note ?? ''),
+        value: stationNoteWithShortfall(outcome),
       });
     }
 
@@ -302,7 +378,22 @@ export class HjudgeRaceSubmitService {
    * adding one, so re-submitting the same race repairs it.
    */
   async submit(eventId: string, data: RaceSubmission, judgeStaffId = '') {
-    const bibs = this.validate(data);
+    const { bibs, submissionId } = this.validate(data);
+
+    // BEFORE anything is written, and before the RaceResult config is even
+    // loaded. A race meant for another event must not reach `writeField` at
+    // all: those writes SET values on a live participant record, and there is
+    // no undo for having stamped one venue's times onto another venue's
+    // athlete. Refusing costs the judge a retry on the right network; not
+    // refusing costs two events their results.
+    const expected = String(data.expectedEventId ?? '').trim();
+    if (expected && expected.toLowerCase() !== String(eventId).toLowerCase()) {
+      throw new ConflictException(
+        `This race was recorded for event ${expected}, but this server is running event ${eventId}. ` +
+          'The race is still on the tablet — check the event server address and the network, then submit again.',
+      );
+    }
+
     const config = await this.rr.loadConfig(eventId);
     if (!this.rr.canWrite(config)) {
       throw new BadRequestException(
@@ -353,11 +444,56 @@ export class HjudgeRaceSubmitService {
           .join(', '),
     );
 
+    const receipt: RaceReceipt = {
+      submissionId,
+      eventId,
+      serverId: hjudgeConfig.serverId,
+      bibs,
+      fieldsWritten: writes.length,
+      totalWrites: written.length,
+      acceptedAt: new Date().toISOString(),
+    };
+
+    // The receipt is nested AND the old top-level fields are kept. A tablet on
+    // the previous build reads `bibs`/`fieldsWritten` off the root and would
+    // see an empty body if they moved; a tablet on this build reads `receipt`
+    // and refuses to delete its race without one. Both have to work on the
+    // same event day, because tablets are updated one at a time between heats.
     return {
       bibs,
       fieldsWritten: writes.length,
       totalWrites: written.length,
       state: 'completed' as const,
+      receipt,
     };
   }
+}
+
+/**
+ * The station note, with a rep shortfall recorded in front of it.
+ *
+ * WHY THE NOTE AND NOT A FIELD OF ITS OWN. A tally that says the athlete did 45
+ * of 30 required reps is judging evidence, and evidence that only ever lived on
+ * the tablet is evidence nobody can review. RaceResult has no rep field to
+ * write it to, and `savevalue` answers 200 for a field that does not exist just
+ * as it does for one that does — so inventing `station3reps` would fail
+ * silently and look like success. The note is a field that provably exists and
+ * is already written for every judged station.
+ *
+ * ONLY ON A SHORTFALL. A station where the athlete met the standard is the
+ * normal case and needs no annotation; prefixing "30/30 reps" onto every note
+ * would bury the judge's own words under noise on the nine races in ten where
+ * nothing went wrong. Going OVER is not a shortfall either — a judge who
+ * counted 40 of 30 saw the athlete do 40, and that is not a defect to flag.
+ */
+export function stationNoteWithShortfall(outcome: StationOutcomeInput): string {
+  const note = String(outcome.note ?? '');
+  const done = Number(outcome.repsCompleted);
+  const required = Number(outcome.repsRequired);
+  if (!Number.isFinite(done) || !Number.isFinite(required) || required <= 0) {
+    return note;
+  }
+  if (done >= required) return note;
+  const shortfall = `${done}/${required} reps`;
+  return note.trim() ? `${shortfall} · ${note}` : shortfall;
 }

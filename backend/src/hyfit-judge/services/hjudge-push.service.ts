@@ -138,10 +138,16 @@ export class HjudgePushService {
     const event = await this.db.q1<{
       id: string;
       name: string;
+      venue: string | null;
       delivery_mode: string;
       results_mode: string;
     }>(
-      `SELECT id, name, delivery_mode, results_mode FROM events WHERE id = $1`,
+      // `venue` is here for the console's device-configuration QR: a judge
+      // tablet prints the venue on its own setup screen, and the operator
+      // building the code should not have to retype what this row already
+      // knows.
+      `SELECT id, name, venue, delivery_mode, results_mode
+         FROM events WHERE id = $1`,
       [eventId],
     );
     if (!event) throw new NotFoundException('Event not found');

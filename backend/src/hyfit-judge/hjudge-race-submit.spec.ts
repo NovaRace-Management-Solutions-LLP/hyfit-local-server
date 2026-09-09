@@ -1,4 +1,7 @@
-import { HjudgeRaceSubmitService } from './services/hjudge-race-submit.service';
+import {
+  HjudgeRaceSubmitService,
+  stationNoteWithShortfall,
+} from './services/hjudge-race-submit.service';
 import { readRecordFlag } from './hjudge-checkin-rr.util';
 
 /* POST /hyfit-judge/judge/results — a finished race, scored and pushed.
@@ -764,5 +767,209 @@ describe('HjudgeRaceSubmitService', () => {
         }),
       ).rejects.toThrow(/10 colours: rbgyrgbygr/);
     });
+  });
+
+  /* ---------------------------------------------------------- the handshake
+
+     A race leaves the tablet's ledger only against a receipt it can match to
+     the race it sent. Everything below is what makes that matching possible —
+     and what makes a wrong-network submission a refusal rather than a silent
+     write into somebody else's event. */
+
+  describe('the delivery receipt', () => {
+    it('echoes the submission id back so the tablet can match it', async () => {
+      const result = await service.submit(EVENT, {
+        submissionId: 'a1b2c3d4-0000-4000-8000-000000000001',
+        bibs: ['101'],
+        raceMode: 'single',
+        boundaries: soloBoundaries(),
+      });
+
+      expect(result.receipt.submissionId).toBe(
+        'a1b2c3d4-0000-4000-8000-000000000001',
+      );
+      expect(result.receipt.eventId).toBe(EVENT);
+      expect(result.receipt.bibs).toEqual(['101']);
+      expect(result.receipt.fieldsWritten).toBe(result.fieldsWritten);
+      expect(Number.isNaN(Date.parse(result.receipt.acceptedAt))).toBe(false);
+    });
+
+    it('names the server, so a 200 from the wrong one is detectable', async () => {
+      const result = await service.submit(EVENT, {
+        submissionId: 'sub-1',
+        bibs: ['101'],
+        raceMode: 'single',
+        boundaries: soloBoundaries(),
+      });
+      // The value itself is per-install; that it is present and stable is the
+      // contract, because the tablet compares it against the one its session
+      // was opened with.
+      expect(result.receipt.serverId).toEqual(expect.any(String));
+      expect(result.receipt.serverId.length).toBeGreaterThan(0);
+    });
+
+    it('keeps the old top-level fields, for tablets on the previous build', async () => {
+      // Tablets are updated between heats, one at a time. A build that reads
+      // `bibs` off the root has to keep working on the same event day as one
+      // that reads `receipt`.
+      const result = await service.submit(EVENT, {
+        bibs: ['101'],
+        raceMode: 'single',
+        boundaries: soloBoundaries(),
+      });
+      expect(result.bibs).toEqual(['101']);
+      expect(result.state).toBe('completed');
+      expect(result.receipt.submissionId).toBe('');
+    });
+
+    it('refuses an id it could not echo back intact', async () => {
+      // An id the tablet cannot match is worse than none: the race WAS written
+      // and the device would hold it undelivered for ever.
+      await expect(
+        service.submit(EVENT, {
+          submissionId: 'not a valid id\n',
+          bibs: ['101'],
+          raceMode: 'single',
+          boundaries: soloBoundaries(),
+        }),
+      ).rejects.toThrow(/submission id/i);
+      expect(writes).toHaveLength(0);
+    });
+  });
+
+  describe('the wrong event server', () => {
+    /* The failure this whole handshake exists for: a tablet that joined the
+       wrong wifi, signed in against another venue's server, and handed it a
+       race. */
+
+    it('refuses a race recorded for a different event', async () => {
+      await expect(
+        service.submit(EVENT, {
+          submissionId: 'sub-1',
+          expectedEventId: '22222222-2222-2222-2222-222222222222',
+          bibs: ['101'],
+          raceMode: 'single',
+          boundaries: soloBoundaries(),
+        }),
+      ).rejects.toThrow(/this server is running event/i);
+    });
+
+    it('writes NOTHING when it refuses', async () => {
+      // The point of checking before `loadConfig`: these writes SET values on a
+      // live participant record and there is no undo for having stamped one
+      // venue's times onto another venue's athlete.
+      await expect(
+        service.submit(EVENT, {
+          expectedEventId: '22222222-2222-2222-2222-222222222222',
+          bibs: ['101'],
+          raceMode: 'single',
+          boundaries: soloBoundaries(),
+        }),
+      ).rejects.toThrow();
+      expect(writes).toHaveLength(0);
+      expect(rr.loadConfig).not.toHaveBeenCalled();
+    });
+
+    it('says the race is still on the tablet, not that it failed', async () => {
+      // The judge has to know to retry on the right network rather than assume
+      // the race is lost and re-run the athlete.
+      await expect(
+        service.submit(EVENT, {
+          expectedEventId: '22222222-2222-2222-2222-222222222222',
+          bibs: ['101'],
+          raceMode: 'single',
+          boundaries: soloBoundaries(),
+        }),
+      ).rejects.toThrow(/still on the tablet/i);
+    });
+
+    it('accepts the race when the tablet names this event', async () => {
+      const result = await service.submit(EVENT, {
+        expectedEventId: EVENT,
+        bibs: ['101'],
+        raceMode: 'single',
+        boundaries: soloBoundaries(),
+      });
+      expect(result.receipt.eventId).toBe(EVENT);
+    });
+
+    it('matches the event id case-insensitively', async () => {
+      // Postgres hands uuids back lowercase; a tablet that stored one from a
+      // differently-cased source must not be locked out of its own event.
+      const result = await service.submit(EVENT, {
+        expectedEventId: EVENT.toUpperCase(),
+        bibs: ['101'],
+        raceMode: 'single',
+        boundaries: soloBoundaries(),
+      });
+      expect(result.receipt.eventId).toBe(EVENT);
+    });
+
+    it('accepts a race from a tablet that names no event at all', async () => {
+      // The older build sends no `expectedEventId`. It must keep working.
+      const result = await service.submit(EVENT, {
+        bibs: ['101'],
+        raceMode: 'single',
+        boundaries: soloBoundaries(),
+      });
+      expect(result.receipt.eventId).toBe(EVENT);
+    });
+  });
+
+});
+
+/* The tablet's rep counter, where it reaches the result.
+ *
+ * RaceResult has no rep field and `savevalue` answers 200 for a field that does
+ * not exist, so a shortfall rides in the station note — which provably exists
+ * and is already written for every judged station. */
+describe('rep shortfall in the station note', () => {
+  const outcome = (over: Record<string, unknown> = {}) => ({
+    stationNumber: 6,
+    outcome: 'none' as const,
+    ...over,
+  });
+
+  it('prefixes a short count onto the judge\'s own note', () => {
+    expect(
+      stationNoteWithShortfall(
+        outcome({ note: 'stopped to re-grip', repsCompleted: 20, repsRequired: 30 }),
+      ),
+    ).toBe('20/30 reps · stopped to re-grip');
+  });
+
+  it('stands alone when the judge wrote nothing', () => {
+    expect(
+      stationNoteWithShortfall(outcome({ repsCompleted: 0, repsRequired: 30 })),
+    ).toBe('0/30 reps');
+  });
+
+  /* Nine races in ten have nothing to report. Annotating those would bury the
+     judge's own words under noise. */
+  it('says nothing when the athlete met the standard', () => {
+    expect(
+      stationNoteWithShortfall(
+        outcome({ note: 'clean', repsCompleted: 30, repsRequired: 30 }),
+      ),
+    ).toBe('clean');
+  });
+
+  /* Over is not a shortfall. A judge who counted 40 of 30 saw the athlete do
+     40, which is not a defect to flag. */
+  it('says nothing when the athlete went over', () => {
+    expect(
+      stationNoteWithShortfall(outcome({ repsCompleted: 40, repsRequired: 30 })),
+    ).toBe('');
+  });
+
+  it('leaves the note untouched where no counter was configured', () => {
+    expect(stationNoteWithShortfall(outcome({ note: 'knee touch' }))).toBe(
+      'knee touch',
+    );
+    expect(
+      stationNoteWithShortfall(
+        outcome({ note: 'knee touch', repsCompleted: 5, repsRequired: 0 }),
+      ),
+    ).toBe('knee touch');
   });
 });

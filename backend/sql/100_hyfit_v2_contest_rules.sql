@@ -55,6 +55,21 @@
 -- `[...detail, reps + ' ' + repUnit]` joined with ' · ', which reproduces every
 -- string the hardcoded build showed, character for character.
 --
+-- ------------------------------------------------------------ THE RUN LEG
+--
+-- `run_distance` on the band is the leg BETWEEN stations — the six runs the
+-- tablet titles "200 m Run 1" … "200 m Run 6". One value per band rather than
+-- one per run, because the six legs of a HYFIT course are the same lap; a
+-- course that ever needs them to differ gets a column here, not six.
+--
+-- It was `'200 m Run $number'`, hardcoded in `race_format.dart`, for EVERY
+-- contest — including the 8–15 year olds, whose farmer's carry is 100 m. That
+-- may always have been wrong and nobody could tell, because the string was in
+-- the APK and the APK said the same thing to everybody. The seeded defaults
+-- keep 200 m on every band, deliberately: this migration must not silently
+-- change what a judge is shown. Correct the NextGen and Grand Masters bands in
+-- the console if 200 m is not what those athletes run.
+--
 -- -------------------------------------------------------------------- SCOPE
 --
 -- Per EVENT, not global. Two editions of HYFIT do not have to agree about the
@@ -184,6 +199,16 @@ CREATE TABLE IF NOT EXISTS hyfit_v2.contest_rule_bands (
                 CONSTRAINT hyfit_v2_contest_bands_stations_array
                 CHECK (jsonb_typeof(stations) = 'array'),
 
+  -- The run between stations, as a NUMBER for the same reason `reps` is one.
+  -- NULL means this band's runs carry no distance, and the tablet titles them
+  -- 'Run 1' rather than inventing one.
+  run_distance       integer
+                       CONSTRAINT hyfit_v2_contest_bands_run_distance_check
+                       CHECK (run_distance IS NULL
+                              OR run_distance BETWEEN 0 AND 100000),
+  -- 'm', 'km', 'yd'. Ignored when run_distance is NULL.
+  run_distance_unit  text NOT NULL DEFAULT 'm',
+
   sort_order  integer NOT NULL DEFAULT 0,
 
   created_at  timestamptz NOT NULL DEFAULT now(),
@@ -198,6 +223,30 @@ CREATE TABLE IF NOT EXISTS hyfit_v2.contest_rule_bands (
     ON DELETE CASCADE
 );
 
+-- ------------------------------------- bringing an existing table up to shape
+-- The first version of this file had no run leg: the distance between stations
+-- was still `'200 m Run $number'` in the tablet's source. CREATE TABLE IF NOT
+-- EXISTS does nothing to a table that already exists, so where 100 has already
+-- been applied the two columns are added here instead. Where it has not, these
+-- are no-ops against the CREATE above.
+ALTER TABLE hyfit_v2.contest_rule_bands
+  ADD COLUMN IF NOT EXISTS run_distance integer;
+ALTER TABLE hyfit_v2.contest_rule_bands
+  ADD COLUMN IF NOT EXISTS run_distance_unit text NOT NULL DEFAULT 'm';
+
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+     WHERE conrelid = 'hyfit_v2.contest_rule_bands'::regclass
+       AND conname = 'hyfit_v2_contest_bands_run_distance_check'
+  ) THEN
+    ALTER TABLE hyfit_v2.contest_rule_bands
+      ADD CONSTRAINT hyfit_v2_contest_bands_run_distance_check
+      CHECK (run_distance IS NULL OR run_distance BETWEEN 0 AND 100000);
+  END IF;
+END $$;
+
 CREATE INDEX IF NOT EXISTS hyfit_v2_contest_bands_rule
   ON hyfit_v2.contest_rule_bands (rule_id, sort_order);
 
@@ -205,6 +254,8 @@ COMMENT ON TABLE hyfit_v2.contest_rule_bands IS
   'The completion criteria themselves (migration 100), under the age range they apply to. One band with NULL ages = one set of criteria for the whole contest; NextGen carries four.';
 COMMENT ON COLUMN hyfit_v2.contest_rule_bands.stations IS
   'Array of {station, name, reps, repUnit, detail[]}. The rep count is a NUMBER — that is the point of this table — and detail holds the loads and distances around it.';
+COMMENT ON COLUMN hyfit_v2.contest_rule_bands.run_distance IS
+  'The leg between stations, as a number — the tablet titles a run "200 m Run 3" from this. One per band: the six legs of a course are the same lap. NULL prints "Run 3" rather than inventing a distance.';
 COMMENT ON COLUMN hyfit_v2.contest_rule_bands.min_age IS
   'Inclusive lower bound on the athlete''s age at the contest date. NULL with max_age NULL = covers everybody. Overlapping bands within one contest are refused by the service, not by a constraint: the exclusion constraint that would state it needs btree_gist, and this rule is only ever written through one code path.';
 

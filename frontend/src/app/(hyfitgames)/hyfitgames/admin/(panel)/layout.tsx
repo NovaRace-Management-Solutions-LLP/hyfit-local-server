@@ -51,6 +51,10 @@ const FIELD_NAV = [
     { segment: "team", label: "Team", icon: "♟" },
     { segment: "operations", label: "Operations", icon: "⚙" },
     { segment: "athletes", label: "Athletes", icon: "♞" },
+    /* Before Results because it is set BEFORE the event: the criteria a judge
+       reads at each station used to be compiled into the APK, so getting them
+       wrong meant re-installing on every tablet in the hall. */
+    { segment: "criteria", label: "Criteria", icon: "≡" },
     { segment: "results", label: "Results", icon: "▣" },
     /* NO CERTIFICATES ITEM ON THIS BUILD — the second and last deliberate gap
      * between the two consoles.

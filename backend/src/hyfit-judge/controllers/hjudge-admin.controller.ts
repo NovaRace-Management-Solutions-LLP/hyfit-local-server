@@ -25,6 +25,7 @@ import {
 } from '../services/hjudge-participant-sync.service';
 import { HjudgeResultsService } from '../services/hjudge-results.service';
 import { HjudgeCertificatesService } from '../services/hjudge-certificates.service';
+import { HjudgeContestRulesService } from '../services/hjudge-contest-rules.service';
 import { HjudgeIngestService } from '../services/hjudge-ingest.service';
 import { HjudgePushService } from '../services/hjudge-push.service';
 import { hjudgeSyncConfig } from '../hjudge-sync.config';
@@ -50,6 +51,7 @@ export class HjudgeAdminController {
     private readonly syncService: HjudgeParticipantSyncService,
     private readonly results: HjudgeResultsService,
     private readonly certificates: HjudgeCertificatesService,
+    private readonly contestRules: HjudgeContestRulesService,
     // The two halves of offline-event sync. Both are injected on both
     // deployments; each refuses the acts that belong to the other role.
     private readonly ingest: HjudgeIngestService,
@@ -705,6 +707,136 @@ export class HjudgeAdminController {
     return this.certificates.uploadBackground(scoped, id, file);
   }
 
+  /* ---------------------------------------------------- completion criteria
+     The reps, loads and distances a judge reads at each station.
+
+     These were const arrays inside the judge APK until migration 100, so a
+     wrong rep count meant a rebuild and a re-install on every tablet at the
+     venue. Event-scoped through `scopeTo` like everything else here.
+
+     EXPORT AND IMPORT ARE NOT A CONVENIENCE. An offline event runs against a
+     venue server with its own database, and nothing pushes criteria between
+     the two deployments — so the file is how one event's rules reach the other
+     machine, and how last year's edition becomes this year's starting point.
+     Both directions speak the same document, which is what makes a round trip
+     verifiable rather than hopeful. */
+
+  @Get('contest-rules')
+  @SetMetadata(HJUDGE_ROLES_KEY, ['super_admin', 'event_admin', 'readonly'])
+  async listContestRules(
+    @HjudgeUserParam() user: HjudgeUser,
+    @Query('eventId') eventId?: string,
+  ) {
+    return this.contestRules.listForConsole(
+      (await this.scopeTo(user, eventId)).eventId!,
+    );
+  }
+
+  /* The export, as the document an import accepts. Returned as JSON rather
+     than as a download: the console names the file, so a browser cannot save
+     it as `contest-rules` with no extension the way a Content-Disposition
+     round trip through this API would. */
+  @Get('contest-rules/export')
+  @SetMetadata(HJUDGE_ROLES_KEY, ['super_admin', 'event_admin', 'readonly'])
+  async exportContestRules(
+    @HjudgeUserParam() user: HjudgeUser,
+    @Query('eventId') eventId?: string,
+  ) {
+    return this.contestRules.exportDocument(
+      (await this.scopeTo(user, eventId)).eventId!,
+    );
+  }
+
+  /* One contest, replaced whole — see the service for why this is not a
+     merge. `contestId` is the feed's ContestID, so it is text and may be
+     anything the organiser configured in RaceResult. */
+  @Put('contest-rules/:contestId')
+  @SetMetadata(HJUDGE_ROLES_KEY, ['super_admin', 'event_admin'])
+  async putContestRule(
+    @Param('contestId') contestId: string,
+    @Body() body: Record<string, unknown>,
+    @HjudgeUserParam() user: HjudgeUser,
+    @Query('eventId') eventId?: string,
+  ) {
+    const scoped = (
+      await this.scopeTo(user, eventId ?? (body?.eventId as string | undefined))
+    ).eventId!;
+    // The URL wins over the body. A screen that posts a stale id in its payload
+    // would otherwise silently write a different contest than the one the admin
+    // has open.
+    return this.contestRules.upsert(scoped, { ...(body ?? {}), contestId });
+  }
+
+  @Delete('contest-rules/:contestId')
+  @SetMetadata(HJUDGE_ROLES_KEY, ['super_admin', 'event_admin'])
+  async deleteContestRule(
+    @Param('contestId') contestId: string,
+    @HjudgeUserParam() user: HjudgeUser,
+    @Query('eventId') eventId?: string,
+  ) {
+    return this.contestRules.remove(
+      (await this.scopeTo(user, eventId)).eventId!,
+      contestId,
+    );
+  }
+
+  /* Import from a pasted document. `mode` defaults to replace, which is what
+     "make this event match that file" means; merge is for pulling one
+     corrected contest across without touching the rest. */
+  @Post('contest-rules/import')
+  @SetMetadata(HJUDGE_ROLES_KEY, ['super_admin', 'event_admin'])
+  async importContestRules(
+    @Body() body: { document?: unknown; mode?: string; eventId?: string },
+    @HjudgeUserParam() user: HjudgeUser,
+    @Query('eventId') eventId?: string,
+  ) {
+    const scoped = (await this.scopeTo(user, eventId ?? body?.eventId)).eventId!;
+    return this.contestRules.importDocument(
+      scoped,
+      // A document posted bare — the file's own contents as the whole body —
+      // is accepted alongside the wrapped form, because that is what pasting
+      // an export into a REST client produces.
+      body?.document ?? body,
+      importMode(body?.mode),
+    );
+  }
+
+  /* The same import, as a file. Small by nature — a dozen contests of six
+     stations — so 4 MB is orders of magnitude of headroom and still refuses
+     somebody's roster spreadsheet renamed to .json. */
+  @Post('contest-rules/upload')
+  @SetMetadata(HJUDGE_ROLES_KEY, ['super_admin', 'event_admin'])
+  @UseInterceptors(
+    FileInterceptor('file', {
+      storage: memoryStorage(),
+      limits: { fileSize: 4 * 1024 * 1024 },
+    }),
+  )
+  async uploadContestRules(
+    @Body() body: { eventId?: string; mode?: string },
+    @HjudgeUserParam() user: HjudgeUser,
+    @Query('eventId') eventId?: string,
+    @UploadedFile() file?: { buffer: Buffer; originalname: string },
+  ) {
+    const scoped = (await this.scopeTo(user, eventId ?? body?.eventId)).eventId!;
+    const { data } = readJsonUpload(file);
+    return this.contestRules.importDocument(scoped, data, importMode(body?.mode));
+  }
+
+  /* Seed an event from the criteria the APK used to carry. Refused once the
+     event has rules of its own — see the service. */
+  @Post('contest-rules/defaults')
+  @SetMetadata(HJUDGE_ROLES_KEY, ['super_admin', 'event_admin'])
+  async seedContestRules(
+    @Body() body: { eventId?: string },
+    @HjudgeUserParam() user: HjudgeUser,
+    @Query('eventId') eventId?: string,
+  ) {
+    return this.contestRules.seedDefaults(
+      (await this.scopeTo(user, eventId ?? body?.eventId)).eventId!,
+    );
+  }
+
   @Get('participants/sync')
   @SetMetadata(HJUDGE_ROLES_KEY, ['super_admin', 'event_admin', 'readonly'])
   async listSyncRuns(
@@ -983,4 +1115,17 @@ function readJsonUpload(file?: { buffer: Buffer; originalname: string }): {
       `${label} is not valid JSON: ${(err as Error).message}`,
     );
   }
+}
+
+/* 'replace' or 'merge', said out loud rather than coerced.
+ *
+ * Anything else is a client that believes in a third mode, and filing it as the
+ * default would be filing it as REPLACE — which deletes every rule the file
+ * does not name. A typo in a query string must not be able to do that. */
+function importMode(value: unknown): 'replace' | 'merge' {
+  const mode = String(value ?? 'replace').trim().toLowerCase();
+  if (mode === 'replace' || mode === 'merge') return mode;
+  throw new BadRequestException(
+    `Unknown import mode "${String(value)}" — use "replace" or "merge"`,
+  );
 }

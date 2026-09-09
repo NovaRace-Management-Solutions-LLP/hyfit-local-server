@@ -55,6 +55,7 @@ const controller = new HjudgeAdminController(
   null as any,
   null as any,
   null as any,
+  null as any,
 );
 const scopeTo = (u: HjudgeUser, eventId?: string): Promise<HjudgeUser> =>
   (controller as any).scopeTo(u, eventId);
@@ -130,6 +131,7 @@ describe('HYFIT admin event scoping', () => {
           return Promise.resolve({ users: [] });
         },
       } as any,
+      null as any,
       null as any,
       null as any,
       null as any,

@@ -13,6 +13,7 @@ import { HjudgeJudgeService } from './services/hjudge-judge.service';
 import { HjudgeParticipantSyncService } from './services/hjudge-participant-sync.service';
 import { HjudgeResultsService } from './services/hjudge-results.service';
 import { HjudgeCertificatesService } from './services/hjudge-certificates.service';
+import { HjudgeContestRulesService } from './services/hjudge-contest-rules.service';
 import { HjudgeIngestService } from './services/hjudge-ingest.service';
 import { HjudgePushService } from './services/hjudge-push.service';
 import { HjudgePushScheduler } from './hjudge-push.scheduler';
@@ -24,6 +25,7 @@ import { HjudgeCheckinAuthController } from './controllers/hjudge-checkin-auth.c
 import { HjudgeJudgeController } from './controllers/hjudge-judge.controller';
 import { HjudgeParticipantsController } from './controllers/hjudge-participants.controller';
 import { HjudgePublicController } from './controllers/hjudge-public.controller';
+import { HjudgeContestRulesController } from './controllers/hjudge-contest-rules.controller';
 import { HjudgeIngestController } from './controllers/hjudge-ingest.controller';
 
 import { HjudgeAuthGuard, HjudgeCheckinAuthGuard } from './hjudge-auth.guard';
@@ -49,6 +51,9 @@ import { HjudgeIngestGuard } from './hjudge-ingest.guard';
     HjudgeJudgeController,
     HjudgeParticipantsController,
     HjudgePublicController,
+    // The tablets' read of the completion criteria (migration 100). Its own
+    // controller because check-in reads it as well as judging.
+    HjudgeContestRulesController,
     // Offline events only, and defended by its own credential rather than by a
     // staff session — a venue server has nobody to sign in as. See the
     // controller's header for why it carries three routes and no more.
@@ -70,6 +75,7 @@ import { HjudgeIngestGuard } from './hjudge-ingest.guard';
     HjudgeParticipantSyncService,
     HjudgeResultsService,
     HjudgeCertificatesService,
+    HjudgeContestRulesService,
     // Both halves of offline-event sync are provided on both deployments: the
     // schemas are identical by design, and which role a server plays is
     // `HYFIT_NODE_ROLE` in its environment, checked inside these services. The

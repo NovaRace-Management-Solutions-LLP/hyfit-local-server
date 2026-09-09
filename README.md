@@ -59,7 +59,11 @@ psql -d hyfit_local -v ON_ERROR_STOP=1 -f backend/sql/hyfit_v2_schema.sql
 #   084 the athlete identity keys (mobile_key / name_key / contest_key)
 #   085 the flat athletes table — one row per athlete per category per event
 #   086 offline events: delivery mode, connection codes, push targets
-for f in 083 084 085 086; do
+#   100 contest rules — the completion criteria the judge tablets read at each
+#       station. Until this they were const arrays compiled into the APK, so a
+#       wrong rep count meant re-installing on every tablet in the hall. The
+#       Criteria screen edits them; the tablets pull and cache them.
+for f in 083 084 085 086 100; do
   psql -d hyfit_local -v ON_ERROR_STOP=1 -f backend/sql/"$f"_*.sql
 done
 

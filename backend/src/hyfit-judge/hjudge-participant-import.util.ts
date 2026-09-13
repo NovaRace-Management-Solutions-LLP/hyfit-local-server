@@ -84,12 +84,32 @@ function normalizeStatus(value: unknown): ImportedParticipant['status'] {
     : 'Ready';
 }
 
-// Anything that is not a real ISO calendar date becomes '' rather than a
+// One calendar day, in the spellings a RaceResult export actually arrives in:
+// ISO, or the day-first `17/12/1986` / `17.12.1986` / `17-12-1986` that an event
+// configured for a non-US locale writes. Day-first is not a guess here — it is
+// the convention the rest of the platform already reads these columns by
+// (`parseCalendarDate` in hyfitgames/services/hfg-roster.service.ts, and the
+// "use DD/MM/YYYY" the CSV importer tells operators), and a start list read one
+// way here and the other way there would give the same athlete two birthdays.
+//
+// Anything that is not a real calendar day still becomes '' rather than a
 // guess — the column is a date and a wrong DOB is worse than a missing one.
 function normalizeDateOfBirth(value: string) {
   if (!value) return '';
-  const iso = /^\d{4}-\d{2}-\d{2}$/.test(value) ? value : '';
+
+  let iso = '';
+  const isoMatch = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
+  if (isoMatch) iso = value;
+  else {
+    const dayFirst = /^(\d{1,2})[/.-](\d{1,2})[/.-](\d{4})$/.exec(value);
+    if (dayFirst)
+      iso = `${dayFirst[3]}-${dayFirst[2].padStart(2, '0')}-${dayFirst[1].padStart(2, '0')}`;
+  }
   if (!iso) return '';
+
+  // The round trip is what rejects 31/02 and a month of 13 — including a feed
+  // that turns out to be month-first after all, whose 12/25/1986 has no
+  // month 25 to be parsed into.
   const parsed = new Date(`${iso}T00:00:00Z`);
   return Number.isNaN(parsed.getTime()) ||
     parsed.toISOString().slice(0, 10) !== iso

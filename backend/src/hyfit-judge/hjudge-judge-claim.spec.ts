@@ -490,11 +490,22 @@ describe('date of birth on a resolved athlete', () => {
     expect(result?.teammate?.dateOfBirth).toBe('2013-08-15');
   });
 
-  it('is blank rather than a guess when the feed has no usable date', async () => {
-    // `normalizeDateOfBirth` takes ISO or nothing. A date the roster wrote in
-    // some other order cannot be told apart from a valid one (03/04 is two
-    // different days), and a wrong DOB is worse than a missing one.
+  it('reads the day-first form the live feed writes', async () => {
+    // The 2026 event's participant endpoint carries `"dob":"17/12/1986"`, not
+    // ISO. Day-first is the platform's settled reading of that column
+    // (`parseCalendarDate`), so this arrives as a date rather than as nothing.
     const { service } = fake([row({ DateOfBirth: '15/08/1982' })]);
+    const result = await new HjudgeJudgeService(service as any).resolveWristband(
+      EVENT,
+      'WB-5502',
+    );
+    expect(result?.participant.dateOfBirth).toBe('1982-08-15');
+  });
+
+  it('is blank rather than a guess when the date is not a real day', async () => {
+    // 25 is no month in either reading, so there is nothing to fall back to and
+    // a wrong DOB is worse than a missing one.
+    const { service } = fake([row({ DateOfBirth: '12/25/1986' })]);
     const result = await new HjudgeJudgeService(service as any).resolveWristband(
       EVENT,
       'WB-5502',

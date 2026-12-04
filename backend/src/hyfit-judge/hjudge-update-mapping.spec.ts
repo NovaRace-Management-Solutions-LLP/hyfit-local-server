@@ -4,6 +4,7 @@ import {
   resolveUpdateField,
   resolveUpdateFields,
   stationUpdateFieldKey,
+  updateFieldDefaults,
   updateFieldKeys,
   updateMappingProblems,
 } from './hjudge-update-mapping.util';
@@ -76,6 +77,11 @@ describe('resolveUpdateField', () => {
       expect(updateFieldKeys).toContain(`run${number}tod`);
       expect(updateFieldKeys).toContain(`station${number}tod`);
     }
+  });
+
+  it('has its own key for the recall kiosk entry time', () => {
+    expect(updateFieldKeys).toContain('cognitiverecallentrytime');
+    expect(updateFieldDefaults.cognitiverecallentrytime).toBe('cognitiverecallentrytime');
   });
 
   it('covers every RR14 timing backup field', () => {

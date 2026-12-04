@@ -5,6 +5,12 @@ export type Participant = {
   category: string;
   contestId: string;
   wave: string;
+  /** The wave as one comparable key (the backend's `waveKeyOf`), or null when
+   *  the athlete has no wave. */
+  waveKey?: string | null;
+  /** The wave's cognitive colours, from the admin Waves screen. Null until
+   *  they are generated — the timing console will not start without them. */
+  cognitiveSequence?: string[] | null;
   gender: string;
   dateOfBirth: string;
   club: string;

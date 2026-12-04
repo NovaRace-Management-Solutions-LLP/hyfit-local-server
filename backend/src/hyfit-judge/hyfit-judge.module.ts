@@ -14,6 +14,8 @@ import { HjudgeParticipantSyncService } from './services/hjudge-participant-sync
 import { HjudgeResultsService } from './services/hjudge-results.service';
 import { HjudgeCertificatesService } from './services/hjudge-certificates.service';
 import { HjudgeContestRulesService } from './services/hjudge-contest-rules.service';
+import { HjudgeWaveSequencesService } from './services/hjudge-wave-sequences.service';
+import { HjudgeCognitiveRecallService } from './services/hjudge-cognitive-recall.service';
 import { HjudgeIngestService } from './services/hjudge-ingest.service';
 import { HjudgePushService } from './services/hjudge-push.service';
 import { HjudgePushScheduler } from './hjudge-push.scheduler';
@@ -27,10 +29,12 @@ import { HjudgeParticipantsController } from './controllers/hjudge-participants.
 import { HjudgePublicController } from './controllers/hjudge-public.controller';
 import { HjudgeContestRulesController } from './controllers/hjudge-contest-rules.controller';
 import { HjudgeIngestController } from './controllers/hjudge-ingest.controller';
+import { HjudgeRecallController } from './controllers/hjudge-recall.controller';
 
 import { HjudgeAuthGuard, HjudgeCheckinAuthGuard } from './hjudge-auth.guard';
 import { HjudgeRolesGuard } from './hjudge-roles.guard';
 import { HjudgeIngestGuard } from './hjudge-ingest.guard';
+import { HjudgeKioskGuard } from './hjudge-kiosk.guard';
 
 // The Hyfit Judge module: race operations, check-in, timing, and RaceResult
 // integration. Ported from the standalone hyfitgamesjudgeapp-main into the
@@ -58,6 +62,8 @@ import { HjudgeIngestGuard } from './hjudge-ingest.guard';
     // staff session — a venue server has nobody to sign in as. See the
     // controller's header for why it carries three routes and no more.
     HjudgeIngestController,
+    // The HYFIT Recall app: finish-line cognitive recall (migration 154).
+    HjudgeRecallController,
   ],
   providers: [
     HjudgeDbService,
@@ -66,6 +72,8 @@ import { HjudgeIngestGuard } from './hjudge-ingest.guard';
     HjudgeCheckinAuthGuard,
     HjudgeRolesGuard,
     HjudgeIngestGuard,
+    // The HYFIT Recall app's kiosk key (migration 155).
+    HjudgeKioskGuard,
     HjudgeRaceSubmitService,
     HjudgeAuthService,
     HjudgeAdminService,
@@ -76,6 +84,10 @@ import { HjudgeIngestGuard } from './hjudge-ingest.guard';
     HjudgeResultsService,
     HjudgeCertificatesService,
     HjudgeContestRulesService,
+    // One cognitive colour sequence per wave (migration 152): generated on the
+    // Waves screen, read by the roster and the claim.
+    HjudgeWaveSequencesService,
+    HjudgeCognitiveRecallService,
     // Both halves of offline-event sync are provided on both deployments: the
     // schemas are identical by design, and which role a server plays is
     // `HYFIT_NODE_ROLE` in its environment, checked inside these services. The

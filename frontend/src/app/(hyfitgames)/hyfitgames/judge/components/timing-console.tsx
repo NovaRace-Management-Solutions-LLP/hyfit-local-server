@@ -4,7 +4,6 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   colorChoices,
   cognitiveSequenceLength,
-  generateCognitiveSequence,
   validCognitiveSequence,
   type ColorKey,
 } from "../lib/cognitive-sequence";
@@ -137,7 +136,12 @@ function createSnapshot(
       isOoc: false,
       state: "active",
       raceMode: doubles ? "doubles" : "single",
-      cognitiveSequence: generateCognitiveSequence(),
+      // The athlete's WAVE colours, generated on the admin Waves screen, so
+      // everyone in a wave memorises the same ten. Empty when the wave has none
+      // yet, and the Show Colours button stays disabled until it does.
+      cognitiveSequence: validCognitiveSequence(athlete.cognitiveSequence)
+        ? [...athlete.cognitiveSequence]
+        : [],
       athleteNote: "",
     },
     participants: [athlete, ...(doubles && teammate ? [teammate] : [])],
@@ -421,7 +425,27 @@ export default function TimingConsole({
       recallRef.current = local.recall;
       tapTimesRef.current = local.tapObservedAt;
       setRecall(local.recall);
-      adoptSnapshot(local.snapshot);
+      // A race opened before its wave had colours was saved with none. Until
+      // it starts, it picks the wave's colours up once they exist; after it
+      // starts, the colours it was run with are never replaced.
+      const saved = local.snapshot;
+      if (
+        saved.session.currentStage === "ready" &&
+        !validCognitiveSequence(saved.session.cognitiveSequence) &&
+        validCognitiveSequence(athlete.cognitiveSequence)
+      ) {
+        const upgraded: TimingSnapshot = {
+          ...saved,
+          session: {
+            ...saved.session,
+            cognitiveSequence: [...athlete.cognitiveSequence],
+          },
+        };
+        adoptSnapshot(upgraded);
+        persist(upgraded);
+        return;
+      }
+      adoptSnapshot(saved);
       return;
     }
     const fresh = createSnapshot(athlete, teammate);
@@ -847,8 +871,11 @@ export default function TimingConsole({
             <MobileActionDock>
               {cognitiveSequence.length !== cognitiveSequenceLength && (
                 <div className="timing-action-error" role="alert">
-                  No valid cognitive pattern is assigned. Keep this athlete at
-                  the start and contact Race Control.
+                  {athlete.wave && athlete.waveKey
+                    ? `Wave ${athlete.wave} has no cognitive colours yet.`
+                    : "This athlete has no wave in the start list."}{" "}
+                  Keep them at the start and ask Event Control to generate the
+                  colours on the admin Waves screen, then reopen this athlete.
                 </div>
               )}
               <button

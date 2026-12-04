@@ -46,7 +46,7 @@ const SCHEMA_VERSION = 1;
 
 /* Escapes every non-ASCII character, and nothing else. `JSON.stringify` emits
    UTF-8 for them, so the escaping is done here rather than relied on. */
-function asciiJson(value: unknown): string {
+export function asciiJson(value: unknown): string {
     return JSON.stringify(value).replace(/[\u0080-\uffff]/g, (char) =>
         `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`,
     );
@@ -57,7 +57,7 @@ function asciiJson(value: unknown): string {
    call. Stripped rather than rejected: pasting the API root is the obvious
    mistake, and silently correcting the obvious mistake is better than a red
    box that makes an operator guess. Trailing slashes go for the same reason. */
-function normaliseBaseUrl(raw: string): string {
+export function normaliseBaseUrl(raw: string): string {
     let url = raw.trim().replace(/\/+$/, "");
     if (url.toLowerCase().endsWith("/api/hyfit-judge")) {
         url = url.slice(0, -"/api/hyfit-judge".length);
@@ -66,7 +66,7 @@ function normaliseBaseUrl(raw: string): string {
 }
 
 /** Why this address will not work from a tablet, if it will not. */
-function baseUrlProblem(url: string): string {
+export function baseUrlProblem(url: string): string {
     if (!url) return "A server address is required.";
     let parsed: URL;
     try {

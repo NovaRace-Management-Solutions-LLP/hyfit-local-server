@@ -108,6 +108,7 @@ const defaultConfig: Config = {
             cognitiveskillbonus: "cognitiveskillbonus",
             cognitivepattershown: "cognitivepattershown",
             cognitiverecalled: "cognitiverecalled",
+            cognitiverecallentrytime: "cognitiverecallentrytime",
             cognitivememorisetime: "cognitivememorisetime",
             run1time: "run1time",
             station1time: "station1time",

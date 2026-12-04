@@ -311,6 +311,31 @@ describe('HjudgeRaceSubmitService', () => {
     });
   });
 
+  describe('finish-line kiosk recall (migration 154)', () => {
+    const sequence = ['R', 'G', 'B', 'Y', 'R', 'G', 'B', 'Y', 'R', 'G'];
+    const submitWith = (mode: 'judge' | 'kiosk') =>
+      new HjudgeRaceSubmitService(rr, { recallMode: jest.fn(async () => mode) } as any).submit(EVENT, {
+        bibs: ['101'],
+        raceMode: 'single',
+        boundaries: soloBoundaries(),
+        cognitive: { sequence, response: [...sequence] },
+      });
+
+    it("ignores the judge's cognitive block when the kiosk owns recall", async () => {
+      await submitWith('kiosk');
+      for (const field of ['cognitiveskillpenalty', 'cognitiveskillbonus', 'cognitivepattershown', 'cognitiverecalled']) {
+        expect(valueOf(field)).toBeUndefined();
+      }
+      // The rest of the race still lands.
+      expect(valueOf('run1time')).toBe('10.000');
+    });
+
+    it("still writes the judge's score when the judge owns recall", async () => {
+      await submitWith('judge');
+      expect(valueOf('cognitiveskillbonus')).toBe('30');
+    });
+  });
+
   describe('cognitive scoring', () => {
     const sequence = ['R', 'G', 'B', 'Y', 'R', 'G', 'B', 'Y', 'R', 'G'];
     const withResponse = (response: string[]) =>

@@ -3,9 +3,11 @@ import {
   ConflictException,
   Injectable,
   Logger,
+  Optional,
 } from '@nestjs/common';
 import { hjudgeConfig } from '../hjudge.config';
 import { HjudgeRaceResultService } from './hjudge-raceresult.service';
+import { HjudgeCognitiveRecallService } from './hjudge-cognitive-recall.service';
 import {
   cognitiveAdjustment,
   cognitiveSequenceLength,
@@ -187,7 +189,12 @@ interface FieldWrite {
 export class HjudgeRaceSubmitService {
   private readonly logger = new Logger(HjudgeRaceSubmitService.name);
 
-  constructor(private readonly rr: HjudgeRaceResultService) {}
+  constructor(
+    private readonly rr: HjudgeRaceResultService,
+    // Optional so callers that build this service with RaceResult alone (the
+    // unit tests) keep today's behaviour.
+    @Optional() private readonly recall?: HjudgeCognitiveRecallService,
+  ) {}
 
   /** Seconds, to three decimals — RaceResult's format for every timing field. */
   private seconds(milliseconds: number | null) {
@@ -401,7 +408,22 @@ export class HjudgeRaceSubmitService {
       );
     }
 
-    const writes = this.fieldsFor(data, config.timeZone);
+    // An event whose recall happens at the finish-line kiosk (migration 154)
+    // takes the cognitive score from the kiosk alone. The judge tablet's
+    // cognitive block is dropped here, so the two can never overwrite each
+    // other's score in RaceResult.
+    const kioskRecall =
+      Boolean(data.cognitive) &&
+      (await this.recall?.recallMode(eventId)) === 'kiosk';
+    if (kioskRecall) {
+      this.logger.log(
+        `Ignoring the judge's cognitive block for BIB ${bibs.join(' + ')}: this event records recall at the finish kiosk.`,
+      );
+    }
+    const writes = this.fieldsFor(
+      kioskRecall ? { ...data, cognitive: undefined } : data,
+      config.timeZone,
+    );
 
     // Who handed this race in, stamped at the moment it lands.
     //

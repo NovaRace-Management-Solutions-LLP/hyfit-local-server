@@ -63,7 +63,16 @@ psql -d hyfit_local -v ON_ERROR_STOP=1 -f backend/sql/hyfit_v2_schema.sql
 #       station. Until this they were const arrays compiled into the APK, so a
 #       wrong rep count meant re-installing on every tablet in the hall. The
 #       Criteria screen edits them; the tablets pull and cache them.
-for f in 083 084 085 086 100; do
+#   152 wave colours — one cognitive colour sequence per wave, generated on
+#       the event's Waves screen and locked once written.
+#   153 wave colour reset — the Waves screen's per-wave Reset button.
+#   154 finish-line recall — the HYFIT Recall kiosk app, the Recall screen
+#       and the start-line LED page (/hyfitgames/led/<event>).
+#   155 kiosk keys — the Recall screen's kiosk setup code (no sign-in).
+#   156 team categories — one partner's recall entry counts for both.
+#   158 recall entry time — how long the athlete took to tap the colours,
+#       written to RaceResult as `cognitiverecallentrytime`.
+for f in 083 084 085 086 100 152 153 154 155 156 158; do
   psql -d hyfit_local -v ON_ERROR_STOP=1 -f backend/sql/"$f"_*.sql
 done
 

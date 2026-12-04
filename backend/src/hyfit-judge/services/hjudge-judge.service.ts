@@ -1,5 +1,16 @@
-import { BadRequestException, ConflictException, Injectable } from '@nestjs/common';
+import {
+  BadRequestException,
+  ConflictException,
+  Injectable,
+  Optional,
+} from '@nestjs/common';
 import { HjudgeRaceResultService } from './hjudge-raceresult.service';
+import {
+  HjudgeWaveSequencesService,
+  waveSequenceFor,
+  type WaveSequenceMap,
+} from './hjudge-wave-sequences.service';
+import { cleanWaveLabel, waveKeyOf } from '../hjudge-wave-key.util';
 import { resolveUpdateFields } from '../hjudge-update-mapping.util';
 import { generateCognitiveSequence } from '../hjudge-race-rules';
 import {
@@ -31,7 +42,18 @@ import {
  */
 @Injectable()
 export class HjudgeJudgeService {
-  constructor(private readonly raceResult: HjudgeRaceResultService) {}
+  constructor(
+    private readonly raceResult: HjudgeRaceResultService,
+    // Optional so a caller with no wave colours wired (the unit tests) keeps
+    // the old behaviour: a fresh random sequence per claim.
+    @Optional() private readonly waveSequences?: HjudgeWaveSequencesService,
+  ) {}
+
+  private async waveMap(eventId: string): Promise<WaveSequenceMap> {
+    return this.waveSequences
+      ? this.waveSequences.mapForEvent(eventId)
+      : { available: false, byKey: new Map() };
+  }
 
   /**
    * Resolves either code a judge can read off an athlete: the Stage 1
@@ -42,6 +64,7 @@ export class HjudgeJudgeService {
     const found = await this.raceResult.findByCode(eventId, code);
     if (!found) return null;
     const { entry, roster, equipment, matchedAssetType } = found;
+    const waves = await this.waveMap(eventId);
 
     const doubles = isDoublesContestId(entry.person.contestId);
     const teammates = doubles ? findTeammates(roster, entry) : [];
@@ -49,11 +72,13 @@ export class HjudgeJudgeService {
     // A pair is two people. More than that is a roster problem the judge must
     // not resolve by guessing, and the old bib-parity fallback guessed.
     const teammate =
-      teammates.length === 1 ? this.shape(teammates[0], judgeIdentity) : null;
+      teammates.length === 1
+        ? this.shape(teammates[0], judgeIdentity, waves)
+        : null;
 
     return {
       participant: {
-        ...this.shape(entry, judgeIdentity),
+        ...this.shape(entry, judgeIdentity, waves),
         stage2Ready: equipment.stage2Ready,
       },
       teammate,
@@ -129,6 +154,29 @@ export class HjudgeJudgeService {
     }
 
     const resumed = holder.toLowerCase() === mine.toLowerCase();
+
+    // The colours this athlete has to memorise: their WAVE's, generated on the
+    // admin Waves screen (migration 152), so everyone in a wave sees the same
+    // ten. Looked up before the hold is written, so a wave with no colours yet
+    // refuses the claim without leaving the athlete marked as taken.
+    //
+    // Two fallbacks keep the old random sequence:
+    //   * a database without migration 152 (`available` false), so deploying
+    //     the code before the SQL does not stop judging;
+    //   * a resume, where the tablet keeps the sequence it was first given and
+    //     ignores this one anyway.
+    const waves = await this.waveMap(eventId);
+    const waveKey = waveKeyOf(entry.person.wave, entry.person.contestDate);
+    const waveSequence = waveKey ? (waves.byKey.get(waveKey) ?? null) : null;
+    if (waves.available && !waveSequence && !resumed) {
+      const wave = cleanWaveLabel(entry.person.wave);
+      throw new ConflictException(
+        waveKey
+          ? `Wave ${wave} has no cognitive colours yet. Ask Event Control to generate them on the admin Waves screen, then claim BIB ${entry.person.bib} again.`
+          : `BIB ${entry.person.bib} has no wave in the start list, so there are no cognitive colours for them. Ask Event Control to set their wave in RaceResult.`,
+      );
+    }
+
     if (!resumed) {
       for (const fieldName of resolveUpdateFields(
         config.updateMapping,
@@ -151,20 +199,13 @@ export class HjudgeJudgeService {
       ...(await this.resolveWristband(eventId, lookupCode, mine)),
       claimedBy: mine,
       resumed,
-      // The colours this athlete has to memorise, assigned here.
+      // The colours this athlete has to memorise: their wave's (see above).
       //
-      // It has to come from the server: `generateCognitiveSequence` is what
-      // decides a sequence is legal — ten colours, all four present, none three
-      // times in a row — and the submission is validated against exactly that
-      // rule. A tablet generating its own would be a second copy of the rule in
-      // a second language, and a race that fails validation after it has been
-      // run is a race nobody can hand in.
-      //
-      // Assigned per claim rather than stored: nothing keeps races any more, so
-      // a resumed claim gets a new sequence. That only matters if the athlete
-      // has already memorised one — which is why the tablet keeps the sequence
-      // it was first given and ignores this on a resume.
-      cognitiveSequence: generateCognitiveSequence(),
+      // It has to come from the server: the judge APK adopts exactly this, and
+      // the submission is validated against the same rule that generated it.
+      // On a resume the tablet keeps the sequence it was first given.
+      cognitiveSequence: waveSequence ?? generateCognitiveSequence(),
+      waveKey,
     };
   }
 
@@ -246,7 +287,12 @@ export class HjudgeJudgeService {
 
   /** The athlete as the tablet needs them. `id` is the bib: with nothing
    *  stored, the bib is the only identifier that means anything. */
-  private shape(entry: CheckinRosterEntry, judgeIdentity = '') {
+  private shape(
+    entry: CheckinRosterEntry,
+    judgeIdentity = '',
+    waves?: WaveSequenceMap,
+  ) {
+    const waveKey = waveKeyOf(entry.person.wave, entry.person.contestDate);
     return {
       id: entry.person.bib,
       bib: entry.person.bib,
@@ -254,6 +300,10 @@ export class HjudgeJudgeService {
       category: entry.person.category,
       contestId: entry.person.contestId,
       wave: entry.person.wave,
+      // Same two fields as the roster (hjudge-participant-sync.service.ts), so
+      // an athlete found by wristband carries their wave's colours too.
+      waveKey,
+      cognitiveSequence: waveSequenceFor(waves, entry.person),
       club: entry.person.club,
       // The feed carries `DateOfBirth` and the import has parsed it into
       // `person.dateOfBirth` since this util was written — it just never made

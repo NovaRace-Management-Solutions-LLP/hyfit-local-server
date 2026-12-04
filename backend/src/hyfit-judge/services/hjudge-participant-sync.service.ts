@@ -1,6 +1,8 @@
 import { Injectable } from '@nestjs/common';
 import { HjudgeDbService } from '../hjudge-db.service';
 import { HjudgeRaceResultService } from './hjudge-raceresult.service';
+import { HjudgeWaveSequencesService } from './hjudge-wave-sequences.service';
+import { waveKeyOf } from '../hjudge-wave-key.util';
 import { HjudgeUser } from '../hjudge-auth.guard';
 // Raised with an HTTP status the controller maps straight through, so a
 // misconfigured endpoint reads as 409 rather than a generic 500.
@@ -19,6 +21,7 @@ export class HjudgeParticipantSyncService {
   constructor(
     private readonly db: HjudgeDbService,
     private readonly raceResult: HjudgeRaceResultService,
+    private readonly waveSequences: HjudgeWaveSequencesService,
   ) {}
 
   /**
@@ -42,6 +45,8 @@ export class HjudgeParticipantSyncService {
     const config = await this.raceResult.loadConfig(eventId);
     this.raceResult.requireFeed(config);
     const roster = await this.raceResult.fetchFullRoster(config, eventId);
+    // The wave colours, read once for the whole list (migration 152).
+    const waves = await this.waveSequences.mapForEvent(eventId);
 
     const now = new Date();
     return {
@@ -54,6 +59,11 @@ export class HjudgeParticipantSyncService {
         category: person.category,
         contestId: person.contestId,
         wave: person.wave,
+        // The athlete's wave as one comparable key, and that wave's colours —
+        // null until an admin generates them on the Waves screen. The web judge
+        // page refuses to start a race without them.
+        waveKey: waveKeyOf(person.wave, person.contestDate),
+        cognitiveSequence: this.waveSequences.sequenceFor(waves, person),
         club: person.club,
         // Same field, same reason as `shape()` in hjudge-judge.service.ts: an
         // athlete picked off the cached roster has to carry the date an

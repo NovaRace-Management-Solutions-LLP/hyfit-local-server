@@ -55,6 +55,11 @@ const FIELD_NAV = [
        reads at each station used to be compiled into the APK, so getting them
        wrong meant re-installing on every tablet in the hall. */
     { segment: "criteria", label: "Criteria", icon: "≡" },
+    /* Also set before the event: one cognitive colour sequence per wave,
+       generated once and never changed. */
+    { segment: "waves", label: "Waves", icon: "◐" },
+    // Finish-line cognitive recall: the kiosk's entries, its mode, the LED link.
+    { segment: "recall", label: "Recall", icon: "◉" },
     { segment: "results", label: "Results", icon: "▣" },
     /* NO CERTIFICATES ITEM ON THIS BUILD — the second and last deliberate gap
      * between the two consoles.

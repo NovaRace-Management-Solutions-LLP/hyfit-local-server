@@ -26,6 +26,8 @@ import {
 import { HjudgeResultsService } from '../services/hjudge-results.service';
 import { HjudgeCertificatesService } from '../services/hjudge-certificates.service';
 import { HjudgeContestRulesService } from '../services/hjudge-contest-rules.service';
+import { HjudgeWaveSequencesService } from '../services/hjudge-wave-sequences.service';
+import { HjudgeCognitiveRecallService } from '../services/hjudge-cognitive-recall.service';
 import { HjudgeIngestService } from '../services/hjudge-ingest.service';
 import { HjudgePushService } from '../services/hjudge-push.service';
 import { hjudgeSyncConfig } from '../hjudge-sync.config';
@@ -56,6 +58,11 @@ export class HjudgeAdminController {
     // deployments; each refuses the acts that belong to the other role.
     private readonly ingest: HjudgeIngestService,
     private readonly push: HjudgePushService,
+    // Last, so callers that build this controller positionally (the scope
+    // tests) are unaffected. The Waves screen; see migration 152.
+    private readonly waveSequences?: HjudgeWaveSequencesService,
+    // The admin Recall screen (migration 154). Last for the same reason.
+    private readonly recall?: HjudgeCognitiveRecallService,
   ) {}
 
   // Team and Operations are screens of ONE event — /admin/events/:id/team and
@@ -835,6 +842,146 @@ export class HjudgeAdminController {
     return this.contestRules.seedDefaults(
       (await this.scopeTo(user, eventId ?? body?.eventId)).eventId!,
     );
+  }
+
+  /* The Waves screen (migration 152): every wave in the start list beside its
+     cognitive colours. Generating only fills in waves that have none — a
+     wave's colours never change once written. See the service for which
+     server may generate for an event. */
+  @Get('wave-sequences')
+  @SetMetadata(HJUDGE_ROLES_KEY, ['super_admin', 'event_admin', 'readonly'])
+  async listWaveSequences(
+    @HjudgeUserParam() user: HjudgeUser,
+    @Query('eventId') eventId?: string,
+  ) {
+    return this.requireWaves().listForConsole(
+      (await this.scopeTo(user, eventId)).eventId!,
+    );
+  }
+
+  @Post('wave-sequences/generate')
+  @SetMetadata(HJUDGE_ROLES_KEY, ['super_admin', 'event_admin'])
+  async generateWaveSequences(
+    @Body() body: { eventId?: string },
+    @HjudgeUserParam() user: HjudgeUser,
+    @Query('eventId') eventId?: string,
+  ) {
+    const scoped = await this.scopeTo(user, eventId ?? body?.eventId);
+    return this.requireWaves().generateMissing(scoped.eventId!, scoped);
+  }
+
+  /* Reset ONE wave: new colours for that wave only. The one way past the
+     colour lock (migration 153). */
+  @Post('wave-sequences/reset')
+  @SetMetadata(HJUDGE_ROLES_KEY, ['super_admin', 'event_admin'])
+  async resetWaveSequence(
+    @Body() body: { eventId?: string; waveKey?: string },
+    @HjudgeUserParam() user: HjudgeUser,
+    @Query('eventId') eventId?: string,
+  ) {
+    const scoped = await this.scopeTo(user, eventId ?? body?.eventId);
+    return this.requireWaves().resetWave(
+      scoped.eventId!,
+      String(body?.waveKey ?? ''),
+      scoped,
+    );
+  }
+
+  /* The admin Recall screen: the finish-line kiosk's entries, the event's
+     recall mode, clearing an entry so an athlete can try again, and resending
+     a score that did not reach RaceResult. */
+  @Get('recalls')
+  @SetMetadata(HJUDGE_ROLES_KEY, ['super_admin', 'event_admin', 'readonly'])
+  async listRecalls(
+    @HjudgeUserParam() user: HjudgeUser,
+    @Query('eventId') eventId?: string,
+  ) {
+    const result = await this.requireRecall().listForConsole((await this.scopeTo(user, eventId)).eventId!);
+    // The kiosk key sets up a kiosk; a read-only login sees that one exists,
+    // not the key itself.
+    if (user.role !== 'super_admin' && user.role !== 'event_admin') {
+      return { ...result, kiosk: { ...result.kiosk, key: null } };
+    }
+    return result;
+  }
+
+  @Post('recalls/mode')
+  @SetMetadata(HJUDGE_ROLES_KEY, ['super_admin', 'event_admin'])
+  async setRecallMode(
+    @Body() body: { eventId?: string; mode?: string },
+    @HjudgeUserParam() user: HjudgeUser,
+    @Query('eventId') eventId?: string,
+  ) {
+    const scoped = await this.scopeTo(user, eventId ?? body?.eventId);
+    return this.requireRecall().setRecallMode(scoped.eventId!, String(body?.mode ?? ''), scoped);
+  }
+
+  @Post('recalls/clear')
+  @SetMetadata(HJUDGE_ROLES_KEY, ['super_admin', 'event_admin'])
+  async clearRecall(
+    @Body() body: { eventId?: string; recallId?: string; reason?: string },
+    @HjudgeUserParam() user: HjudgeUser,
+    @Query('eventId') eventId?: string,
+  ) {
+    const scoped = await this.scopeTo(user, eventId ?? body?.eventId);
+    return this.requireRecall().clear(
+      scoped.eventId!,
+      String(body?.recallId ?? ''),
+      String(body?.reason ?? ''),
+      scoped,
+    );
+  }
+
+  @Post('recalls/retry')
+  @SetMetadata(HJUDGE_ROLES_KEY, ['super_admin', 'event_admin'])
+  async retryRecall(
+    @Body() body: { eventId?: string; recallId?: string },
+    @HjudgeUserParam() user: HjudgeUser,
+    @Query('eventId') eventId?: string,
+  ) {
+    const scoped = await this.scopeTo(user, eventId ?? body?.eventId);
+    return this.requireRecall().retryWrite(scoped.eventId!, String(body?.recallId ?? ''));
+  }
+
+  /* A category is Team (one entry counts for both partners) or Individual,
+     or back to the automatic doubles rule with mode 'auto' (migration 156). */
+  @Post('recalls/category')
+  @SetMetadata(HJUDGE_ROLES_KEY, ['super_admin', 'event_admin'])
+  async setRecallCategory(
+    @Body() body: { eventId?: string; category?: string; mode?: string },
+    @HjudgeUserParam() user: HjudgeUser,
+    @Query('eventId') eventId?: string,
+  ) {
+    const scoped = await this.scopeTo(user, eventId ?? body?.eventId);
+    return this.requireRecall().setCategoryMode(
+      scoped.eventId!,
+      String(body?.category ?? ''),
+      String(body?.mode ?? ''),
+      scoped,
+    );
+  }
+
+  /* Make or replace the event's kiosk key: the setup QR the HYFIT Recall app
+     scans. Replacing it cuts off every tablet set up with the old code. */
+  @Post('recalls/kiosk-key')
+  @SetMetadata(HJUDGE_ROLES_KEY, ['super_admin', 'event_admin'])
+  async rotateKioskKey(
+    @Body() body: { eventId?: string },
+    @HjudgeUserParam() user: HjudgeUser,
+    @Query('eventId') eventId?: string,
+  ) {
+    const scoped = await this.scopeTo(user, eventId ?? body?.eventId);
+    return this.requireRecall().rotateKioskKey(scoped.eventId!, scoped);
+  }
+
+  private requireRecall(): HjudgeCognitiveRecallService {
+    if (!this.recall) throw new NotFoundException('Finish-line recall is not available');
+    return this.recall;
+  }
+
+  private requireWaves(): HjudgeWaveSequencesService {
+    if (!this.waveSequences) throw new NotFoundException('Wave colours are not available');
+    return this.waveSequences;
   }
 
   @Get('participants/sync')

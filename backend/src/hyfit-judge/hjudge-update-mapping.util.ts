@@ -63,6 +63,10 @@ export const updateFieldDefaults = {
   // record instead of trusting the penalty/bonus alone.
   cognitivepattershown: 'cognitivepattershown',
   cognitiverecalled: 'cognitiverecalled',
+  // Recall kiosk — how long the athlete took to tap the ten colours, from
+  // "Yes, enter my colours" to "Submit my colours". Decimal seconds. Not the
+  // judge app's `cognitiverecalltime`, which is a split of the race itself.
+  cognitiverecallentrytime: 'cognitiverecallentrytime',
   // Judge app — authoritative timing backups, written as decimal seconds
   cognitivememorisetime: 'cognitivememorisetime',
   run1time: 'run1time',

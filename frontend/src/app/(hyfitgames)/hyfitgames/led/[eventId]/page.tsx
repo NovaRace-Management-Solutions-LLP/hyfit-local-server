@@ -5,23 +5,32 @@
  *
  * Run on the laptop wired to the LED wall, signed in to the admin console.
  *
- * AUTO (the default) runs on the wave times. A wave's start is its wave time
- * (the start list's Wave, e.g. "09:00" / "9:00 AM") on its ContestDate
- * ("05.12.2026" / "2026-12-05"), read on this laptop's clock. Only today's
- * waves are scheduled, so on a two-day event Sunday's 09:00 wave never comes
- * up on Saturday. The wall shows the next wave and "Get ready" (no countdown).
- * At the wave time its colours appear on their own and hide after the
- * auto-hide time (or stay until the next wave starts, if auto-hide is off).
- * When they hide, a full-screen countdown runs ("Countdown after colours",
- * 10 s by default, kept in this laptop's browser), then the next wave's
- * screen. The time of day (HH:MM:SS) is always in the top-right corner.
- * A wave with no recognisable time or date can't be scheduled: show it from
- * MANUAL.
+ * Every wave runs the same sequence, anchored on its wave time T:
  *
- * MANUAL is the operator's override: pick any wave, press Show.
+ *   Get ready countdown   (30 s)   ends T − colours − countdown
+ *   Cognitive colours     (20 s)   ends T − countdown
+ *   Full-screen countdown (10 s)   ends at T
+ *   START                 ( 5 s)   from T
+ *
+ * so a 09:00 wave counts down from 08:59:00, shows its colours 08:59:30 –
+ * 08:59:50, counts 10 → 1 to 09:00:00 and shows START until 09:00:05. Each
+ * length is set in the controls bar and kept in this laptop's browser.
+ * The time of day (HH:MM:SS) is always in the top-right corner, and every
+ * countdown ticks with it.
+ *
+ * AUTO (the default) runs on the wave times. A wave's time is the start
+ * list's Wave (e.g. "09:00" / "9:00 AM") on its ContestDate ("05.12.2026" /
+ * "2026-12-05"), read on this laptop's clock. Only today's waves are
+ * scheduled, so on a two-day event Sunday's 09:00 wave never comes up on
+ * Saturday. If two waves are closer than one sequence, the later wave's
+ * sequence takes over. A wave with no recognisable time or date can't be
+ * scheduled: run it from MANUAL.
+ *
+ * MANUAL is the operator's override: pick any wave, press Start sequence and
+ * the same sequence runs from now.
  *
  * Keyboard, for a clicker or a keyboard at the desk:
- *   ← / →   previous / next wave (manual)    Space   show / hide
+ *   ← / →   previous / next wave (manual)    Space   hide colours (auto) / start-stop (manual)
  *   F       full screen                      H       hide the controls
  *
  * The colours are the wave's from the admin Waves screen (migration 152). The
@@ -29,7 +38,7 @@
  * app, migration 154).
  */
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { useParams } from "next/navigation";
 import { judgeApi } from "../../lib/api";
 import { FieldSessionProvider, FieldSignIn, useFieldSession } from "../../lib/field-session";
@@ -47,12 +56,40 @@ type WavesState = { waves: Wave[]; orphaned: Wave[]; feedError: string };
 
 type Timed = Wave & { startsAt: number | null };
 
-const TIMER_CHOICES = [0, 10, 15, 20, 30, 45, 60, 90, 120];
-const DEFAULT_TIMER = 30;
-/** After the colours hide, a full-screen countdown runs for this long, then the next wave's screen. */
-const AFTER_CHOICES = [0, 5, 10, 15, 20, 30, 45, 60];
-const DEFAULT_AFTER = 10;
-const AFTER_STORAGE_KEY = "hyfit.led.afterCountdown";
+/** Seconds for each step of the sequence. */
+type Timings = { ready: number; colours: number; countdown: number; start: number };
+
+const DEFAULT_TIMINGS: Timings = { ready: 30, colours: 20, countdown: 10, start: 5 };
+const TIMING_CHOICES: Record<keyof Timings, number[]> = {
+    ready: [0, 10, 15, 20, 30, 45, 60],
+    colours: [5, 10, 15, 20, 25, 30, 45, 60],
+    countdown: [0, 5, 10, 15, 20, 30],
+    start: [0, 3, 5, 10, 15],
+};
+const TIMING_LABELS: Record<keyof Timings, string> = {
+    ready: "Get ready",
+    colours: "Colours",
+    countdown: "Countdown",
+    start: "START",
+};
+const TIMINGS_STORAGE_KEY = "hyfit.led.timings";
+
+type Phase = "waiting" | "ready" | "colours" | "countdown" | "start" | "done";
+
+/** Where `now` is in the sequence of a wave at `at`, and ms left in that step. */
+function phaseAt(at: number, now: number, t: Timings): { phase: Phase; left: number } {
+    const coloursAt = at - (t.colours + t.countdown) * 1000;
+    const countdownAt = at - t.countdown * 1000;
+    const readyAt = coloursAt - t.ready * 1000;
+    if (now < readyAt) return { phase: "waiting", left: readyAt - now };
+    if (now < coloursAt) return { phase: "ready", left: coloursAt - now };
+    if (now < countdownAt) return { phase: "colours", left: countdownAt - now };
+    if (now < at) return { phase: "countdown", left: at - now };
+    if (now < at + t.start * 1000) return { phase: "start", left: at + t.start * 1000 - now };
+    return { phase: "done", left: 0 };
+}
+
+const sequenceStart = (at: number, t: Timings) => at - (t.ready + t.colours + t.countdown) * 1000;
 
 /** The start of the second `ms` is in. */
 const wholeSecond = (ms: number) => Math.floor(ms / 1000) * 1000;
@@ -61,6 +98,8 @@ const clock = (ms: number) => {
     const d = new Date(ms);
     return [d.getHours(), d.getMinutes(), d.getSeconds()].map((n) => String(n).padStart(2, "0")).join(":");
 };
+
+const secs = (ms: number) => Math.ceil(ms / 1000);
 
 /** "9:00 AM" → "09:00", "21.30" → "21:30"; null if not a time. Mirrors
  *  normaliseWaveTime in backend/src/hyfit-judge/hjudge-wave-key.util.ts. */
@@ -113,32 +152,40 @@ function LedScreen() {
     const [waves, setWaves] = useState<Timed[]>([]);
     const [err, setErr] = useState("");
     const [mode, setMode] = useState<"auto" | "manual">("auto");
-    const [timer, setTimer] = useState(DEFAULT_TIMER);
-    // Seconds of full-screen countdown after the colours hide. Kept on this laptop.
-    const [after, setAfterState] = useState(DEFAULT_AFTER);
-    useEffect(() => {
-        const saved = Number(window.localStorage.getItem(AFTER_STORAGE_KEY));
-        if (window.localStorage.getItem(AFTER_STORAGE_KEY) !== null && Number.isFinite(saved) && saved >= 0) setAfterState(saved);
-    }, []);
-    const setAfter = (s: number) => {
-        setAfterState(s);
-        window.localStorage.setItem(AFTER_STORAGE_KEY, String(s));
-    };
     const [controls, setControls] = useState(true);
     const [now, setNow] = useState(() => Date.now());
 
-    // Manual mode
-    const [index, setIndex] = useState(0);
-    const [showing, setShowing] = useState(false);
-    const [remaining, setRemaining] = useState(0);
-    const hideAt = useRef<number | null>(null);
-    // Manual: when the after-colours countdown ends (null when it isn't running).
-    const [afterUntil, setAfterUntil] = useState<number | null>(null);
+    // The sequence lengths, kept on this laptop.
+    const [timings, setTimingsState] = useState<Timings>(DEFAULT_TIMINGS);
+    useEffect(() => {
+        try {
+            const saved = JSON.parse(window.localStorage.getItem(TIMINGS_STORAGE_KEY) ?? "null");
+            if (saved && typeof saved === "object") {
+                const next = { ...DEFAULT_TIMINGS };
+                for (const key of Object.keys(DEFAULT_TIMINGS) as (keyof Timings)[]) {
+                    const v = Number(saved[key]);
+                    if (Number.isFinite(v) && v >= (key === "colours" ? 1 : 0)) next[key] = v;
+                }
+                setTimingsState(next);
+            }
+        } catch {
+            /* keep the defaults */
+        }
+    }, []);
+    const setTiming = (key: keyof Timings, value: number) => {
+        setTimingsState((t) => {
+            const next = { ...t, [key]: value };
+            window.localStorage.setItem(TIMINGS_STORAGE_KEY, JSON.stringify(next));
+            return next;
+        });
+    };
 
-    // Auto mode: waves the operator hid early, and when, so they don't come
-    // back. Hiding the colours starts the after-countdown from that moment;
-    // hiding during the countdown skips it (-Infinity).
-    const [dismissed, setDismissed] = useState<Map<string, number>>(() => new Map());
+    // Manual: the chosen wave, and the wave time its running sequence counts to.
+    const [index, setIndex] = useState(0);
+    const [manualAt, setManualAt] = useState<number | null>(null);
+
+    // Auto: waves whose colours the operator hid early.
+    const [dismissed, setDismissed] = useState<Set<string>>(() => new Set());
 
     const load = useCallback(async () => {
         try {
@@ -181,91 +228,57 @@ function LedScreen() {
     const unscheduled = useMemo(() => waves.filter((w) => w.startsAt === null), [waves]);
 
     const live = useMemo(() => {
-        // The latest of today's waves that has started.
-        let current: Timed | null = null;
-        let next: Timed | null = null;
+        // The latest of today's waves whose sequence is running; otherwise the
+        // next one to come.
+        let active: Timed | null = null;
+        let upcoming: Timed | null = null;
         for (const w of todays) {
-            if ((w.startsAt as number) <= now) current = w;
-            else {
-                next = w;
-                break;
-            }
+            const at = w.startsAt as number;
+            if (now >= at + timings.start * 1000) continue; // finished
+            if (now >= sequenceStart(at, timings)) active = w;
+            else if (!upcoming) upcoming = w;
         }
-        if (current) {
-            const start = current.startsAt as number;
-            const scheduledEnd = timer > 0 ? start + timer * 1000 : next ? (next.startsAt as number) : Infinity;
-            const end = Math.min(scheduledEnd, dismissed.get(current.waveKey) ?? Infinity);
-            if (now < end) {
-                return { wave: current, phase: "colours" as const, showing: true, left: end === Infinity ? 0 : end - now, next };
-            }
-            // Colours hidden: the full-screen countdown, cut short if the next wave starts.
-            const afterEnd = Math.min(end + after * 1000, next ? (next.startsAt as number) : Infinity);
-            if (after > 0 && end !== Infinity && now < afterEnd) {
-                return { wave: current, phase: "after" as const, showing: false, left: afterEnd - now, next };
-            }
-        }
-        return { wave: next, phase: "next" as const, showing: false, left: next ? (next.startsAt as number) - now : 0, next };
-    }, [todays, now, timer, after, dismissed]);
-
-    const autoShowing = mode === "auto" && live.showing;
-
-    // Pick up a wave reset or newly generated colours without a reload, but
-    // never while colours are on the wall.
-    useEffect(() => {
-        if (!user || showing || autoShowing) return;
-        const id = window.setInterval(() => void load(), 30000);
-        return () => window.clearInterval(id);
-    }, [user, showing, autoShowing, load]);
+        const wave = active ?? upcoming;
+        const { phase, left } = wave ? phaseAt(wave.startsAt as number, now, timings) : { phase: "waiting" as Phase, left: 0 };
+        return { wave, phase, left, next: active ? upcoming : null };
+    }, [todays, now, timings]);
 
     // ---- Manual ---------------------------------------------------------
     const manualWave = waves[Math.min(index, Math.max(0, waves.length - 1))];
+    const manual = manualAt === null ? { phase: "waiting" as Phase, left: 0 } : phaseAt(manualAt, now, timings);
 
-    const hide = useCallback(() => {
-        setShowing(false);
-        hideAt.current = null;
-        setRemaining(0);
-        setAfterUntil(null);
-    }, []);
+    useEffect(() => {
+        if (manualAt !== null && manual.phase === "done") setManualAt(null);
+    }, [manualAt, manual.phase]);
 
-    const show = useCallback(() => {
+    const stop = useCallback(() => setManualAt(null), []);
+    // The sequence starts now, on a whole second so it ticks with the clock.
+    const run = useCallback(() => {
         if (!manualWave) return;
-        setAfterUntil(null);
-        setShowing(true);
-        if (timer > 0) {
-            // On a whole second, so the countdown ticks with the clock.
-            hideAt.current = wholeSecond(Date.now()) + timer * 1000;
-            setRemaining(timer);
-        } else {
-            hideAt.current = null;
-        }
-    }, [manualWave, timer]);
+        setManualAt(wholeSecond(Date.now()) + (timings.ready + timings.colours + timings.countdown) * 1000);
+    }, [manualWave, timings]);
 
-    useEffect(() => {
-        if (!showing || hideAt.current === null) return;
-        const left = Math.ceil((hideAt.current - now) / 1000);
-        if (left <= 0) {
-            // Timed out: the full-screen countdown follows the colours.
-            const until = hideAt.current + after * 1000;
-            hide();
-            if (after > 0) setAfterUntil(until);
-        } else setRemaining(left);
-    }, [showing, now, hide, after]);
+    const running = mode === "auto" ? live.phase !== "waiting" : manualAt !== null;
 
+    // Pick up a wave reset or newly generated colours without a reload, but
+    // never while a sequence is on the wall.
     useEffect(() => {
-        if (afterUntil !== null && now >= afterUntil) setAfterUntil(null);
-    }, [afterUntil, now]);
+        if (!user || running) return;
+        const id = window.setInterval(() => void load(), 30000);
+        return () => window.clearInterval(id);
+    }, [user, running, load]);
 
     const step = useCallback(
         (delta: number) => {
             if (!waves.length) return;
-            hide();
+            stop();
             setIndex((i) => (i + delta + waves.length) % waves.length);
         },
-        [waves.length, hide],
+        [waves.length, stop],
     );
 
     const switchMode = (next: "auto" | "manual") => {
-        hide();
+        stop();
         setMode(next);
         if (next === "manual" && live.wave) {
             const i = waves.findIndex((w) => w.waveKey === live.wave?.waveKey);
@@ -274,11 +287,9 @@ function LedScreen() {
     };
 
     const hideAuto = useCallback(() => {
-        if (live.phase === "next" || !live.wave) return;
+        if (live.phase !== "colours" || !live.wave) return;
         const key = live.wave.waveKey;
-        // On a whole second, so the after-countdown ticks with the clock.
-        const at = live.phase === "colours" ? wholeSecond(Date.now()) : -Infinity;
-        setDismissed((d) => new Map(d).set(key, at));
+        setDismissed((d) => new Set(d).add(key));
     }, [live]);
 
     const fullscreen = useCallback(() => {
@@ -294,20 +305,19 @@ function LedScreen() {
             else if (e.key === " ") {
                 e.preventDefault();
                 if (mode === "auto") hideAuto();
-                else if (showing || afterUntil !== null) hide();
-                else show();
+                else if (manualAt !== null) stop();
+                else run();
             } else if (e.key === "f" || e.key === "F") fullscreen();
             else if (e.key === "h" || e.key === "H") setControls((c) => !c);
         };
         window.addEventListener("keydown", onKey);
         return () => window.removeEventListener("keydown", onKey);
-    }, [mode, step, show, hide, hideAuto, showing, afterUntil, fullscreen]);
+    }, [mode, step, run, stop, hideAuto, manualAt, fullscreen]);
 
     // ---- What the wall shows --------------------------------------------
     const wave = mode === "auto" ? live.wave : manualWave;
-    const onWall = mode === "auto" ? live.showing : showing;
-    // The full-screen countdown that follows the colours.
-    const afterLeft = mode === "auto" ? (live.phase === "after" ? live.left : 0) : afterUntil !== null ? afterUntil - now : 0;
+    const { phase, left } = mode === "auto" ? live : manual;
+    const coloursHidden = mode === "auto" && phase === "colours" && !!wave && dismissed.has(wave.waveKey);
 
     const tiles = useMemo(
         () =>
@@ -331,44 +341,47 @@ function LedScreen() {
     else if (mode === "auto" && !wave)
         idle = todays.length ? "No more waves today" : "No waves scheduled today";
 
-    const secondsLeft = mode === "auto" ? Math.ceil(live.left / 1000) : remaining;
-
     return (
         <div className="fixed inset-0 flex select-none flex-col bg-black text-white">
             {/* The wall */}
             <div className="relative flex flex-1 flex-col items-center justify-center gap-[4vh] px-[2vw]">
                 {/* Time of day, always on the wall. */}
                 <p className="absolute right-[2vw] top-[2vh] text-[3vw] font-black tabular-nums text-neutral-300">{clock(now)}</p>
-                {afterLeft > 0 ? (
-                    <p className="text-[38vh] font-black leading-none tabular-nums">{Math.ceil(afterLeft / 1000)}</p>
-                ) : idle || !wave ? (
+                {idle || !wave ? (
                     <p className="text-center text-[3vw] font-bold text-neutral-400">{idle}</p>
+                ) : phase === "countdown" ? (
+                    <p className="text-[38vh] font-black leading-none tabular-nums">{secs(left)}</p>
+                ) : phase === "start" ? (
+                    <p className="text-[24vh] font-black uppercase leading-none tracking-[0.08em]">Start</p>
                 ) : (
                     <>
                         <p className="text-[4vw] font-black uppercase tracking-[0.12em]">
                             Wave {wave.label}
                             {wave.contestDate ? <span className="ml-[2vw] text-neutral-400">{wave.contestDate}</span> : null}
                         </p>
-                        {onWall ? (
-                            <div className="grid w-full grid-cols-10 gap-[0.8vw]">
-                                {tiles.map((tile, i) => (
-                                    <div
-                                        key={i}
-                                        className="flex aspect-[3/4] flex-col items-center justify-center rounded-[1vw]"
-                                        style={{ background: tile.color, color: tile.textColor }}
-                                    >
-                                        <span className="text-[2.4vw] font-black opacity-70">{i + 1}</span>
-                                        <span className="text-[1.6vw] font-black uppercase">{tile.label}</span>
-                                    </div>
-                                ))}
-                            </div>
+                        {phase === "colours" && !coloursHidden ? (
+                            <>
+                                <div className="grid w-full grid-cols-10 gap-[0.8vw]">
+                                    {tiles.map((tile, i) => (
+                                        <div
+                                            key={i}
+                                            className="flex aspect-[3/4] flex-col items-center justify-center rounded-[1vw]"
+                                            style={{ background: tile.color, color: tile.textColor }}
+                                        >
+                                            <span className="text-[2.4vw] font-black opacity-70">{i + 1}</span>
+                                            <span className="text-[1.6vw] font-black uppercase">{tile.label}</span>
+                                        </div>
+                                    ))}
+                                </div>
+                                <p className="text-[3vw] font-black tabular-nums text-neutral-300">{secs(left)}s</p>
+                            </>
                         ) : (
                             <>
                                 <p className="text-[6vw] font-black uppercase tracking-[0.1em] text-neutral-500">Get ready</p>
+                                {phase === "ready" && (
+                                    <p className="text-[10vw] font-black leading-none tabular-nums text-neutral-200">{secs(left)}</p>
+                                )}
                             </>
-                        )}
-                        {onWall && secondsLeft > 0 && (
-                            <p className="text-[3vw] font-black tabular-nums text-neutral-300">{secondsLeft}s</p>
                         )}
                     </>
                 )}
@@ -392,16 +405,18 @@ function LedScreen() {
                     {mode === "auto" ? (
                         <>
                             <span className="text-neutral-300">
-                                {new Date(now).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" })} ·{" "}
                                 {today} · {todays.length} wave{todays.length === 1 ? "" : "s"} today
-                                {live.phase !== "next" && live.next ? ` · next Wave ${live.next.label}` : ""}
+                                {live.wave && live.phase === "waiting"
+                                    ? ` · Wave ${live.wave.label} sequence at ${clock(sequenceStart(live.wave.startsAt as number, timings))}`
+                                    : ""}
+                                {live.next ? ` · next Wave ${live.next.label}` : ""}
                             </span>
                             <button
                                 onClick={hideAuto}
-                                disabled={live.phase === "next"}
+                                disabled={live.phase !== "colours" || coloursHidden}
                                 className="rounded-lg bg-neutral-200 px-4 py-2 font-black uppercase text-black disabled:opacity-30"
                             >
-                                Hide now
+                                Hide colours
                             </button>
                             {unscheduled.length > 0 && (
                                 <span className="text-amber-400">
@@ -417,7 +432,7 @@ function LedScreen() {
                             <select
                                 value={manualWave?.waveKey ?? ""}
                                 onChange={(e) => {
-                                    hide();
+                                    stop();
                                     setIndex(Math.max(0, waves.findIndex((w) => w.waveKey === e.target.value)));
                                 }}
                                 className="rounded-lg border border-neutral-700 bg-neutral-900 px-3 py-2"
@@ -434,45 +449,39 @@ function LedScreen() {
                                 Next →
                             </button>
                             <button
-                                onClick={showing ? hide : show}
+                                onClick={manualAt !== null ? stop : run}
                                 disabled={!manualWave}
                                 className={`rounded-lg px-5 py-2 font-black uppercase tracking-wide disabled:opacity-40 ${
-                                    showing ? "bg-neutral-200 text-black" : "bg-red-700 text-white"
+                                    manualAt !== null ? "bg-neutral-200 text-black" : "bg-red-700 text-white"
                                 }`}
                             >
-                                {showing ? "Hide colours" : "Show colours"}
+                                {manualAt !== null ? "Stop" : "Start sequence"}
                             </button>
                         </>
                     )}
 
-                    <label className="flex items-center gap-2 text-neutral-400">
-                        Auto-hide
-                        <select
-                            value={timer}
-                            onChange={(e) => setTimer(Number(e.target.value))}
-                            className="rounded-lg border border-neutral-700 bg-neutral-900 px-2 py-2 text-white"
-                        >
-                            {TIMER_CHOICES.map((s) => (
-                                <option key={s} value={s}>
-                                    {s ? `after ${s}s` : mode === "auto" ? "off (until next wave)" : "off"}
-                                </option>
-                            ))}
-                        </select>
-                    </label>
-                    <label className="flex items-center gap-2 text-neutral-400">
-                        Countdown after colours
-                        <select
-                            value={after}
-                            onChange={(e) => setAfter(Number(e.target.value))}
-                            className="rounded-lg border border-neutral-700 bg-neutral-900 px-2 py-2 text-white"
-                        >
-                            {(AFTER_CHOICES.includes(after) ? AFTER_CHOICES : [...AFTER_CHOICES, after].sort((a, b) => a - b)).map((s) => (
-                                <option key={s} value={s}>
-                                    {s ? `${s}s` : "off"}
-                                </option>
-                            ))}
-                        </select>
-                    </label>
+                    {(Object.keys(TIMING_CHOICES) as (keyof Timings)[]).map((key) => {
+                        const value = timings[key];
+                        const choices = TIMING_CHOICES[key].includes(value)
+                            ? TIMING_CHOICES[key]
+                            : [...TIMING_CHOICES[key], value].sort((a, b) => a - b);
+                        return (
+                            <label key={key} className="flex items-center gap-2 text-neutral-400">
+                                {TIMING_LABELS[key]}
+                                <select
+                                    value={value}
+                                    onChange={(e) => setTiming(key, Number(e.target.value))}
+                                    className="rounded-lg border border-neutral-700 bg-neutral-900 px-2 py-2 text-white"
+                                >
+                                    {choices.map((s) => (
+                                        <option key={s} value={s}>
+                                            {s ? `${s}s` : "off"}
+                                        </option>
+                                    ))}
+                                </select>
+                            </label>
+                        );
+                    })}
                     <button onClick={fullscreen} className="rounded-lg border border-neutral-700 px-3 py-2 font-bold">
                         Full screen
                     </button>
@@ -480,7 +489,7 @@ function LedScreen() {
                         Reload waves
                     </button>
                     <span className="ml-auto text-xs text-neutral-500">
-                        {mode === "auto" ? "Space hide now" : "← → wave · Space show/hide"} · F full screen · H hide controls
+                        {mode === "auto" ? "Space hide colours" : "← → wave · Space start/stop"} · F full screen · H hide controls
                     </span>
                 </div>
             )}

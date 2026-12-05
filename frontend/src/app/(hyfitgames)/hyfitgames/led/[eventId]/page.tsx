@@ -54,6 +54,9 @@ const AFTER_CHOICES = [0, 5, 10, 15, 20, 30, 45, 60];
 const DEFAULT_AFTER = 10;
 const AFTER_STORAGE_KEY = "hyfit.led.afterCountdown";
 
+/** The start of the second `ms` is in. */
+const wholeSecond = (ms: number) => Math.floor(ms / 1000) * 1000;
+
 const clock = (ms: number) => {
     const d = new Date(ms);
     return [d.getHours(), d.getMinutes(), d.getSeconds()].map((n) => String(n).padStart(2, "0")).join(":");
@@ -156,10 +159,17 @@ function LedScreen() {
         if (user) void load();
     }, [user, load]);
 
-    // The schedule clock.
+    // The schedule clock. It ticks just after each whole second of the
+    // laptop clock, so the HH:MM:SS clock and every countdown change together.
     useEffect(() => {
-        const id = window.setInterval(() => setNow(Date.now()), 250);
-        return () => window.clearInterval(id);
+        let id = 0;
+        const tick = () => {
+            const t = Date.now();
+            setNow(t);
+            id = window.setTimeout(tick, 1000 - (t % 1000) + 5);
+        };
+        tick();
+        return () => window.clearTimeout(id);
     }, []);
 
     // ---- Auto: what the schedule says is on the wall right now ----------
@@ -222,7 +232,8 @@ function LedScreen() {
         setAfterUntil(null);
         setShowing(true);
         if (timer > 0) {
-            hideAt.current = Date.now() + timer * 1000;
+            // On a whole second, so the countdown ticks with the clock.
+            hideAt.current = wholeSecond(Date.now()) + timer * 1000;
             setRemaining(timer);
         } else {
             hideAt.current = null;
@@ -265,7 +276,8 @@ function LedScreen() {
     const hideAuto = useCallback(() => {
         if (live.phase === "next" || !live.wave) return;
         const key = live.wave.waveKey;
-        const at = live.phase === "colours" ? Date.now() : -Infinity;
+        // On a whole second, so the after-countdown ticks with the clock.
+        const at = live.phase === "colours" ? wholeSecond(Date.now()) : -Infinity;
         setDismissed((d) => new Map(d).set(key, at));
     }, [live]);
 

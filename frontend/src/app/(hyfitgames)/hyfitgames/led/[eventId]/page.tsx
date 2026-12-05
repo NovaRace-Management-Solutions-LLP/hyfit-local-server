@@ -9,8 +9,8 @@
  * (the start list's Wave, e.g. "09:00" / "9:00 AM") on its ContestDate
  * ("05.12.2026" / "2026-12-05"), read on this laptop's clock. Only today's
  * waves are scheduled, so on a two-day event Sunday's 09:00 wave never comes
- * up on Saturday. The wall shows the next wave with a countdown and "Get
- * ready"; at the wave time its colours appear on their own and hide after the
+ * up on Saturday. The wall shows the next wave and "Get ready"; a countdown
+ * appears only in the last 30 seconds before its wave time. At the wave time its colours appear on their own and hide after the
  * auto-hide time (or stay until the next wave starts, if auto-hide is off).
  * A wave with no recognisable time or date can't be scheduled: show it from
  * MANUAL.
@@ -46,6 +46,8 @@ type Timed = Wave & { startsAt: number | null };
 
 const TIMER_CHOICES = [0, 10, 15, 20, 30, 45, 60, 90, 120];
 const DEFAULT_TIMER = 30;
+/** Auto: the "Get ready" countdown appears only this many seconds before a wave time. */
+const COUNTDOWN_SECONDS = 30;
 
 /** "9:00 AM" → "09:00", "21.30" → "21:30"; null if not a time. Mirrors
  *  normaliseWaveTime in backend/src/hyfit-judge/hjudge-wave-key.util.ts. */
@@ -314,7 +316,8 @@ function LedScreen() {
                         ) : (
                             <>
                                 <p className="text-[6vw] font-black uppercase tracking-[0.1em] text-neutral-500">Get ready</p>
-                                {mode === "auto" && (
+                                {/* The countdown only runs in the last COUNTDOWN_SECONDS before the wave time. */}
+                                {mode === "auto" && live.left > 0 && live.left <= COUNTDOWN_SECONDS * 1000 && (
                                     <p className="text-[5vw] font-black tabular-nums text-neutral-300">{countdown(live.left)}</p>
                                 )}
                             </>
